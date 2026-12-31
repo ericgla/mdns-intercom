@@ -1,0 +1,16 @@
+# Host networking is required: the Echos find the bridge over mDNS.
+services:
+  mdns-intercom:
+    build: .
+    image: mdns-intercom
+    container_name: mdns-intercom
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - /mnt/user/appdata/mdns-intercom:/config
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "1"}

@@ -1,0 +1,20 @@
+FROM node:26-alpine AS ui
+WORKDIR /src/ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci --no-fund --no-audit
+COPY ui .
+RUN npm run build
+
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=ui /src/web ./web
+RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /mdns-intercom .
+
+FROM scratch
+COPY --from=build /mdns-intercom /mdns-intercom
+USER 99:100
+WORKDIR /config
+ENTRYPOINT ["/mdns-intercom", "-config", "/config/config.json"]

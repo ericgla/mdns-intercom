@@ -1,0 +1,122 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: 'JetBrains Mono Variable', monospace;
+    --color-brand: var(--brand);
+    --color-success: var(--success);
+    --color-success-foreground: var(--success-foreground);
+    --color-name: var(--name);
+    --color-notice: var(--notice);
+    --font-sans: 'Geist Variable', sans-serif;
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Light: IntelliJ Light. */
+:root {
+    color-scheme: light;
+    --radius: 0.5rem;
+    --background: #f2f2f2;
+    --foreground: #1f1f1f;
+    --card: #ffffff;
+    --card-foreground: #1f1f1f;
+    --popover: #ffffff;
+    --popover-foreground: #1f1f1f;
+    --primary: #2f65ca;
+    --primary-foreground: #ffffff;
+    --secondary: #e3e6ea;
+    --secondary-foreground: #1f1f1f;
+    --muted: #ebebeb;
+    --muted-foreground: #5a5d61;
+    --accent: #e3e6ea;
+    --accent-foreground: #1f1f1f;
+    --destructive: #c7222d;
+    --border: #d1d1d1;
+    --input: #b4b4b4;
+    --ring: #3574f0;
+    --brand: #0033b3;
+    --success: #067d17;
+    --success-foreground: #ffffff;
+    --name: #00627a;
+    --notice: #8a5a00;
+}
+
+/* Dark: JetBrains Darcula accents on a darker background. */
+.dark {
+    color-scheme: dark;
+    --background: #131416;
+    --foreground: #dfe5eb;
+    --card: #1c1e21;
+    --card-foreground: #dfe5eb;
+    --popover: #24272a;
+    --popover-foreground: #dfe5eb;
+    --primary: #3574c4;
+    --primary-foreground: #ffffff;
+    --secondary: #2e3236;
+    --secondary-foreground: #e6ebf0;
+    --muted: #282b2f;
+    --muted-foreground: #a3abb3;
+    --accent: #2e3236;
+    --accent-foreground: #e6ebf0;
+    --destructive: #ff7b78;
+    --border: #33373b;
+    --input: #4a4f54;
+    --ring: #5a9be0;
+    --brand: #e8894a;
+    --success: #5fbf72;
+    --success-foreground: #0f1a12;
+    --name: #ffc66d;
+    --notice: #ffc66d;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  button:not(:disabled), [role="button"]:not(:disabled) {
+    cursor: pointer;
+    }
+  html {
+    @apply font-sans;
+    }
+}
+
+/* Comfortable touch targets on phones. */
+@media (pointer: coarse) {
+  [data-slot="button"], [data-slot="toggle-group-item"], [data-slot="input"] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

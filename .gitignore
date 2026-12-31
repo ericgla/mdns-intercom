@@ -1,0 +1,6 @@
+/mdns-intercom
+/config.json
+/web/
+/ui/node_modules/
+*.pem
+*.key

@@ -1,0 +1,306 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type browser struct {
+	socket      *websocket.Conn
+	ctx         context.Context
+	mu          sync.Mutex
+	writeMu     sync.Mutex
+	peers       []peer
+	discovering atomic.Bool
+	device      string // device type, such as iPhone
+	wanted      string // name before any number, guarded by the bridge mutex
+	channel     string // empty for the default, guarded by the bridge mutex
+	callID      uint32          // guarded by the bridge mutex
+}
+
+type browserCommand struct {
+	Action string `json:"action"`
+	Code   string `json:"code"`
+	Peer   string `json:"peer"`
+	Name   string `json:"name"`
+	Device string `json:"device"`
+	Channel string `json:"channel"`
+	// Takeover moves the intercom from the connected browser to this one.
+	Takeover bool `json:"takeover"`
+	ID     uint32 `json:"id"`
+	Text   string `json:"text"`
+	Voice  []byte `json:"voice"`
+}
+
+func (c *browser) send(message any) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_ = c.socket.SetWriteDeadline(time.Now().Add(time.Second))
+	err := c.socket.WriteJSON(message)
+	if err != nil {
+		c.socket.Close()
+	}
+	return err
+}
+
+func (c *browser) sendAudio(body []byte) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_ = c.socket.SetWriteDeadline(time.Now().Add(time.Second))
+	if err := c.socket.WriteMessage(websocket.BinaryMessage, body); err != nil {
+		c.socket.Close()
+	}
+}
+
+func (c *browser) status(phase, name, detail string) {
+	_ = c.send(map[string]any{"type": "call", "phase": phase, "peer": name, "detail": detail, "id": c.callID})
+}
+
+func (c *browser) notice(text string) {
+	_ = c.send(map[string]string{"type": "notice", "text": text})
+}
+
+func (c *browser) targets() []peer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.peers
+}
+
+func (b *bridge) refresh(c *browser) {
+	if !c.discovering.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		peers := b.discover(c.ctx)
+		c.mu.Lock()
+		c.peers = peers
+		c.mu.Unlock()
+		c.discovering.Store(false)
+		_ = c.send(map[string]any{"type": "peers", "peers": peers})
+		b.checkName(c)
+	}()
+}
+
+var upgrade = websocket.Upgrader{HandshakeTimeout: 5*time.Second}
+
+func (b *bridge) connectBrowser(w http.ResponseWriter, r *http.Request) {
+	s, err := upgrade.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer s.Close()
+	s.SetReadLimit(710000) // 15 seconds of base64 PCM plus JSON.
+	_ = s.SetReadDeadline(time.Now().Add(5*time.Second))
+	var cmd browserCommand
+	if err := s.ReadJSON(&cmd); err != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	c := &browser{socket: s, ctx: ctx, peers: b.config.Peers, device: cmd.Device}
+	want := sha256.Sum256([]byte(b.config.AccessCode))
+	got := sha256.Sum256([]byte(cmd.Code))
+	if cmd.Action != "hello" || subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
+		_ = c.send(map[string]string{"type": "denied", "text": "Access code did not match."})
+		return
+	}
+
+	b.mu.Lock()
+	if previous := b.client; previous != nil {
+		if !cmd.Takeover || b.call != nil {
+			busy := b.call != nil
+			b.mu.Unlock()
+			text := "This intercom is open in another browser. Disconnect it there first."
+			if cmd.Takeover && busy {
+				text = "This intercom is on a call in another browser. Try again when it ends."
+			}
+			_ = c.send(map[string]string{"type": "denied", "text": text})
+			return
+		}
+		_ = previous.send(map[string]string{"type": "denied", "text": "The intercom moved to another browser."})
+		previous.socket.Close()
+	}
+	var channelErr error
+	if cmd.Channel != "" {
+		c.channel, channelErr = channelName(cmd.Channel)
+	}
+	wanted, nameErr := b.wantedName(c, cmd.Name)
+	if nameErr != nil {
+		wanted, _ = b.wantedName(c, "")
+	}
+	name, nameText := b.useNameLocked(c, wanted)
+	_ = c.send(map[string]string{"type": "ready", "name": name})
+	b.client = c
+	b.mu.Unlock()
+	if channelErr != nil {
+		c.notice("Your saved channel can't be used, so this device is on the default channel. " + channelErr.Error())
+	} else if nameErr != nil {
+		c.notice("Your saved device name can't be used. " + nameErr.Error())
+	} else if nameText != "" {
+		c.notice(nameText)
+	}
+	defer func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		// Another browser may have taken over already.
+		if b.client == c {
+			b.client = nil
+			b.finishLocked(b.call, "Browser disconnected")
+		}
+	}()
+
+	_ = s.SetReadDeadline(time.Now().Add(35*time.Second))
+	s.SetPongHandler(func(string) error {
+		return s.SetReadDeadline(time.Now().Add(35*time.Second))
+	})
+	go func() {
+		ticker := time.NewTicker(12*time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := s.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
+					s.Close()
+					return
+				}
+			}
+		}
+	}()
+	b.refresh(c)
+	for {
+		kind, payload, err := s.ReadMessage()
+		if err != nil {
+			return
+		}
+		if kind == websocket.BinaryMessage {
+			if len(payload) == 4+audioBytes {
+				b.commandCall(c, "audio", binary.BigEndian.Uint32(payload[:4]), payload[4:])
+			}
+			continue
+		}
+		cmd = browserCommand{}
+		if err := json.Unmarshal(payload, &cmd); err != nil {
+			c.notice("Invalid request.")
+			continue
+		}
+		switch cmd.Action {
+		case "refresh": 
+			b.refresh(c)
+		case "rename":
+			b.rename(c, cmd.Name)
+		case "channel":
+			b.switchChannel(c, cmd.Channel)
+		case "dial": 
+			b.startCall(c, cmd.Peer)
+		case "answer", "hangup": 
+			b.commandCall(c, cmd.Action, cmd.ID, nil)
+		case "announce": 
+			b.publish(c, cmd.Peer, cmd.Text, cmd.Voice)
+		}
+	}
+}
+
+// wantedName resolves a browser's requested name. Empty means its device type,
+// or the configured name if the type is unknown.
+func (b *bridge) wantedName(c *browser, requested string) (string, error) {
+	if strings.TrimSpace(requested) != "" {
+		return roomName(requested)
+	}
+	if name, err := roomName(c.device); err == nil {
+		return name, nil
+	}
+	return b.config.Name, nil
+}
+
+// useNameLocked applies a wanted name, numbered if another room has it. The text
+// tells the user about a number. The bridge mutex must be held.
+func (b *bridge) useNameLocked(c *browser, wanted string) (name, text string) {
+	name = uniqueName(wanted, b.rooms)
+	c.wanted = wanted
+	b.setNameLocked(name)
+	if name != wanted {
+		text = "Another device is called " + wanted + ", so this device is using " + name + "."
+	}
+	return name, text
+}
+
+// checkName moves a browser off a name that a new discovery found in use.
+func (b *bridge) checkName(c *browser) {
+	b.mu.Lock()
+	if b.client != c || uniqueName(b.name, b.rooms) == b.name {
+		b.mu.Unlock()
+		return
+	}
+	name, text := b.useNameLocked(c, c.wanted)
+	b.mu.Unlock()
+	_ = c.send(map[string]string{"type": "renamed", "name": name, "text": text})
+}
+
+func (b *bridge) rename(c *browser, requested string) {
+	wanted, err := b.wantedName(c, requested)
+	if err != nil {
+		_ = c.send(map[string]string{"type": "name", "error": err.Error()})
+		return
+	}
+	b.mu.Lock()
+	name, text := b.useNameLocked(c, wanted)
+	b.mu.Unlock()
+	saved := wanted
+	if strings.TrimSpace(requested) == "" {
+		saved = ""
+	}
+	_ = c.send(map[string]string{"type": "name", "name": name, "saved": saved, "text": text})
+}
+
+// switchChannel moves one browser to another channel. Empty means the default.
+func (b *bridge) switchChannel(c *browser, requested string) {
+	channel := ""
+	if strings.TrimSpace(requested) != "" {
+		var err error
+		if channel, err = channelName(requested); err != nil {
+			_ = c.send(map[string]string{"type": "channel", "error": err.Error()})
+			return
+		}
+	}
+	b.mu.Lock()
+	if b.call != nil {
+		b.mu.Unlock()
+		_ = c.send(map[string]string{"type": "channel", "error": "Finish the call before switching channels."})
+		return
+	}
+	c.channel = channel
+	b.mu.Unlock()
+	_ = c.send(map[string]string{"type": "channel", "saved": channel})
+	b.refresh(c) // also checks that the device name is still free
+}
+
+func (b *bridge) startCall(c *browser, name string) {
+	for _, target := range c.targets() {
+		if target.Name == name && !target.AnnounceOnly {
+			if call := b.reserve(c, target.Name, "dialing", nil); call != nil {
+				go b.dial(call, target)
+			} else {
+				c.notice("A call is already in progress.")
+			}
+			return
+		}
+	}
+	c.notice("Could not find that device. Refresh the device list.")
+}
+
+func shortText(value string, length int) string {
+	runes := []rune(strings.TrimSpace(value))
+	return string(runes[:min(length, len(runes))])
+}

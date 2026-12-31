@@ -1,0 +1,72 @@
+# mDNS Intercom
+
+Make and answer calls between devices around your home from a desktop or mobile browser. The bridge advertises itself as a device over mDNS, speaks the firmware's encrypted intercom protocol, and exchanges signed announcements with the devices on your LAN.
+
+It uses the same call protocol as [TECHO5](https://github.com/HuskerMinion/techo5) devices, so it can call them and they can call it.
+
+## Run it on your home network
+
+1. Pick an always-on host on the same LAN as the Echos. Install Go 1.26 or newer and Node.js 22 or newer on the host, or use the included `docker-compose.yml`, which builds everything in Docker.
+2. Copy `config.example.json` to `config.json`. Set `name` to a unique device name and `lan_ip` to the host's LAN IPv4 address. Set `channel` to the house word your devices already share, if they have one. Leave `channel` and `access_code` empty to have random ones created on the first start. See [Channels](#channels). Update the Echos to a firmware version that sends signed announcements.
+3. Configure browser HTTPS. For direct HTTPS, point `tls_cert` and `tls_key` at a certificate and key for the host name or address you will open on your phone. The phone must trust that certificate. If you already have an HTTPS reverse proxy, clear both TLS fields, set `web_listen` to `127.0.0.1:8443`, and proxy the site and its `/socket` WebSocket to that address with the public `Host` header preserved. Keep the service on your private network. Browser microphone capture requires a secure context. [MDN microphone permission requirements](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
+4. From this folder, build and start the bridge.
+
+   ```sh
+   chmod 600 config.json
+   (cd ui && npm ci && npm run build)
+   go build -o mdns-intercom .
+   ./mdns-intercom -config config.json
+   ```
+
+5. Open the HTTPS address and enter the browser access code. For direct HTTPS the default browser port is `8443`. Accept microphone access when placing or answering the first call or when recording a broadcast.
+
+The Echos connect to the bridge on TCP port `8181` by default. If you use a host firewall, allow this port from the Echos and allow mDNS between the bridge and the Echos on UDP port `5353`. The Echos refresh their device list periodically, so **Web Intercom** can take a couple of minutes to appear. If the browser misses an Echo, use **Refresh** or add it to `peers` in the config. Static peers help browser-to-Echo connections. The Echo still needs to discover the bridge over mDNS to call it from its device list.
+
+```json
+"peers": [
+  {"name": "Kitchen", "ip": "192.168.1.31", "port": 8181},
+  {"name": "Office", "ip": "192.168.1.32", "announce_only": true}
+]
+```
+
+With Docker, the config folder must be writable by the container's user, `99:100`, so the bridge can save what it creates. If there is no `config.json` at all, the bridge creates one that only accepts browsers on the host itself, so set `web_listen` and the TLS files before using it from another device.
+
+## Channels
+
+A channel works like one on a CB radio: devices on the same channel can call and broadcast to each other. Devices on another channel still appear in the device list, but calls and broadcasts to them fail.
+
+Unlike CB, a channel is private. Its name is a shared secret that encrypts calls and signs broadcasts, and it is never sent over the network. Anyone on your network who guesses it can join, so use a long random one.
+
+TECHO5 devices call this setting the **House word**. It is on each device's setup page, under **Voice**.
+
+If `channel` is empty when the bridge starts, it creates a random one, such as `k7mf-q2xd-9rtw-h4bn`, and saves it in `config.json`. It never changes a channel that is already set.
+
+- **Your devices have no house word yet:** start the bridge, copy `channel` from `config.json`, and enter it as the house word on each device.
+- **Your devices already share a house word:** put it in `channel` before you start the bridge.
+- **To change the default channel:** enter the new one in `config.json` and on every device, then restart the bridge.
+- **To switch one browser to another channel:** open the menu at the top right and enter the channel. The browser remembers it, and other browsers are not affected. Leave it blank to return to the default. The bridge uses the connected browser's channel for calls and broadcasts in both directions, and the default when no browser is connected.
+
+It must match exactly on every device, including capitals and hyphens. It is separate from `access_code`, which signs a browser in to this app.
+
+## Using the intercom
+
+- The first time a browser signs in, it suggests a device name based on the type of device, such as `iPhone` or `Linux PC`. Browsers do not reveal the device's own name. Open the menu at the top right to change it. Echos show the name in their device list, on calls and on broadcasts. The browser remembers it and applies it each time it connects. The bridge keeps the last connected browser's name, and starts with `name` from the config. Echos can take a couple of minutes to list a new name.
+- If another device already uses a name, the bridge adds a number, such as `iPhone 2`. It checks when it starts and whenever a browser connects, renames itself, switches channels or refreshes the device list. Devices do not advertise their channel, so the check covers every device on the network.
+- To sign in on a phone, open the menu on a larger screen, select **Show QR code** and scan it. You can also open `https://your-host/#code=ACCESS_CODE`. The code follows a `#`, so browsers do not send it to the server, and the page removes it from the address bar. These links disconnect any other browser unless it is on a call. Treat them like the access code itself.
+- To install it on a phone, open the site in the browser, then choose **Share** and **Add to Home Screen** on an iPhone, or **Install app** in the Chrome menu on Android. On an iPhone, enter the access code once more inside the installed app.
+- The same menu sets the theme: your system setting, light or dark. Each browser remembers its own choice.
+- Select **Call** next to an Echo. Answer on the Echo, speak in both directions, then end the call from either side. To call the browser, select the bridge's device name on an Echo and tap **Answer** in the browser.
+- Select **Record** for a voice broadcast of up to 15 seconds. You can include a short text caption. A text-only broadcast uses the Echo's native announcement behavior, which shows text on displays and plays the announcement chime. Echo quiet hours still apply.
+- Broadcasts go to all devices unless you choose one under **Send to**. The choice returns to **All devices** after each delivery.
+- Broadcasts from other devices appear under **Received broadcasts** while you are connected. The latest eight are kept until you disconnect. Incoming voice plays when browser audio is ready and the intercom is idle. **Play** replays an available clip.
+- One browser can be connected to a bridge at a time. Select the device name at the top of the page to disconnect. Keep the connected tab open and in the foreground to reliably receive calls, especially on phones. Calls require an explicit answer in the browser. This version has no push notification for a locked phone or closed tab.
+
+## Developing the UI
+
+The interface in `ui/` uses React, Tailwind CSS and [shadcn/ui](https://ui.shadcn.com). `npm run build` writes it to `web/`, which Go embeds in the program. Colors are in `ui/src/index.css`.
+
+## Verification
+
+Build the UI, run `go test -race ./...` and then try one call in each direction and one recorded broadcast in each direction. Repeat on a phone over HTTPS. During a call, verify mute, decline, and hang-up from either side.
+
+The Noise transport in `sealed/` comes from v1.2.2 of the device firmware linked above and retains its MIT license.

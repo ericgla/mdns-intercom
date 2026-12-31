@@ -1,0 +1,214 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	maxVoice = 15 * 16000 * 2
+	maxIncomingVoice = 20 * 16000 * 2
+	// The header names and the key label below are part of the announcement protocol.
+	announceTime = "X-Techo5-Time"
+	announceAuth = "X-Techo5-Auth"
+	announceFrom = "X-Techo5-From"
+	announceText = "X-Techo5-Text"
+	announceKind = "X-Techo5-Kind"
+	announceID = "X-Techo5-Id"
+	announceSkew = 5*time.Minute
+)
+
+func signature(word, timestamp, nonce, method, path string, h http.Header, pcm []byte) []byte {
+	key := sha256.Sum256([]byte("techo5-announce hmac:" + word))
+	bodyHash := sha256.Sum256(pcm)
+	mac := hmac.New(sha256.New, key[:])
+	fields := []string{"v1", timestamp, nonce, method, path, h.Get(announceFrom),
+		h.Get(announceText), h.Get(announceKind), h.Get(announceID), hex.EncodeToString(bodyHash[:])}
+	_, _ = io.WriteString(mac, strings.Join(fields, "\n")+"\n")
+	return mac.Sum(nil)
+}
+
+func (b *bridge) incomingAnnouncement(w http.ResponseWriter, r *http.Request) {
+	audio, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxIncomingVoice))
+	if err != nil || len(audio)%2 != 0 {
+		http.Error(w, "Invalid audio", http.StatusBadRequest)
+		return
+	}
+	fields := strings.Fields(r.Header.Get(announceAuth))
+	if len(fields) != 4 || fields[0] != "v1" || len(fields[2]) != 24 {
+		http.Error(w, "Signed announcement required", http.StatusForbidden)
+		return
+	}
+	_, nonceErr := hex.DecodeString(fields[2])
+	sent, timeErr := strconv.ParseInt(fields[1], 10, 64)
+	got, macErr := hex.DecodeString(fields[3])
+	want := signature(b.currentChannel(), fields[1], fields[2], r.Method, r.URL.Path, r.Header, audio)
+	if nonceErr != nil || timeErr != nil || macErr != nil || !hmac.Equal(want, got) {
+		http.Error(w, "Wrong channel", http.StatusForbidden)
+		return
+	}
+	now := time.Now()
+	skew := now.Sub(time.Unix(sent, 0))
+	if skew < -announceSkew || skew > announceSkew {
+		w.Header().Set(announceTime, strconv.FormatInt(now.Unix(), 10))
+		http.Error(w, "Clock mismatch", http.StatusConflict)
+		return
+	}
+	if r.Header.Get(announceKind) != "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	name, _ := url.QueryUnescape(r.Header.Get(announceFrom))
+	msg, _ := url.QueryUnescape(r.Header.Get(announceText))
+	name, msg = shortText(name, 40), shortText(msg, 160)
+	if msg == "" && len(audio) == 0 {
+		http.Error(w, "Empty announcement", http.StatusBadRequest)
+		return
+	}
+	b.mu.Lock()
+	owner := b.client
+	for nonce, until := range b.nonces {
+		if now.After(until) {
+			delete(b.nonces, nonce)
+		}
+	}
+	if _, seen := b.nonces[fields[2]]; seen || len(b.nonces) >= 4096 {
+		b.mu.Unlock()
+		http.Error(w, "Repeated announcement or busy", http.StatusForbidden)
+		return
+	}
+	if owner != nil {
+		b.nonces[fields[2]] = time.Unix(sent, 0).Add(announceSkew + time.Second)
+	}
+	b.mu.Unlock()
+	if owner == nil || owner.send(map[string]any{"type":"announcement", "from":name, "text":msg, "voice":audio}) != nil {
+		http.Error(w, "Browser unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+var announceClient = &http.Client{
+	Timeout: 5*time.Second,
+	Transport: &http.Transport{},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func (b *bridge) sendAnnouncement(ctx context.Context, target peer, channel, phrase string, voice []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	now := time.Now()
+	for try := 0; try < 2; try++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+target.address()+"/announce", bytes.NewReader(voice))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "audio/L16; rate=16000; channels=1")
+		req.Header.Set(announceFrom, url.QueryEscape(b.currentName()))
+		req.Header.Set(announceText, url.QueryEscape(phrase))
+		ts := strconv.FormatInt(now.Unix(), 10)
+		nonce := hex.EncodeToString(randBytes())
+		mac := signature(channel, ts, nonce, req.Method, req.URL.Path, req.Header, voice)
+		req.Header.Set(announceAuth, "v1 "+ts+" "+nonce+" "+hex.EncodeToString(mac))
+		resp, err := announceClient.Do(req)
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusConflict && try == 0 {
+			if theirs, err := strconv.ParseInt(resp.Header.Get(announceTime), 10, 64); err == nil {
+				now = time.Unix(theirs, 0)
+				continue
+			}
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return nil
+		}
+		return fmt.Errorf("announcement: %s", resp.Status)
+	}
+	return fmt.Errorf("announcement clocks disagree")
+}
+
+func randBytes() []byte {
+	var nonce [12]byte
+	_, _ = rand.Read(nonce[:])
+	return nonce[:]
+}
+
+// publish sends a broadcast to every device, or a message to the one named.
+func (b *bridge) publish(c *browser, only, phrase string, voice []byte) {
+	phrase = shortText(phrase, 160)
+	targets := c.targets()
+	channel := b.currentChannel()
+	if len(voice) > maxVoice || len(voice)%2 != 0 || (phrase == "" && len(voice) == 0) {
+		_ = c.send(map[string]string{"type":"broadcast", "text":"Record up to 15 seconds or enter a message."})
+		return
+	}
+	if only != "" {
+		i := slices.IndexFunc(targets, func(p peer) bool { return p.Name == only })
+		if i < 0 {
+			_ = c.send(map[string]string{"type":"broadcast", "text":"Not sent. " + only + " is no longer online."})
+			return
+		}
+		targets = targets[i:i+1]
+	}
+	if len(targets) == 0 {
+		_ = c.send(map[string]string{"type":"broadcast", "text":"No devices found. Refresh the device list."})
+		return
+	}
+	b.mu.Lock()
+	if b.publishing {
+		b.mu.Unlock()
+		_ = c.send(map[string]string{"type":"broadcast", "text":"A broadcast is already being sent."})
+		return
+	}
+	b.publishing = true
+	b.mu.Unlock()
+	go func() {
+		defer func() {
+			b.mu.Lock()
+			b.publishing = false
+			b.mu.Unlock()
+		}()
+		type result struct {
+			name string
+			err  error
+		}
+		results := make(chan result, len(targets))
+		for _, target := range targets {
+			go func(target peer) {
+				results <- result{target.Name, b.sendAnnouncement(c.ctx, target, channel, phrase, voice)}
+			}(target)
+		}
+		var failed []string
+		for range targets {
+			result := <-results
+			if result.err != nil {
+				failed = append(failed, result.name)
+			}
+		}
+		detail := fmt.Sprintf("Delivered to %d of %d devices.", len(targets)-len(failed), len(targets))
+		if len(failed) != 0 {
+			detail += " Unavailable: " + strings.Join(failed, ", ") + "."
+		}
+		if only != "" {
+			detail = "Delivered to " + only + "."
+			if len(failed) != 0 {
+				detail = "Could not deliver to " + only + ". Check that it is on the same channel."
+			}
+		}
+		_ = c.send(map[string]any{"type":"broadcast", "text":detail, "delivered":len(failed) < len(targets)})
+	}()
+}

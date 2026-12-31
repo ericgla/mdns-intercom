@@ -1,0 +1,11 @@
+.git
+config.json
+web
+design
+ui/node_modules
+docker-compose.override.yml
+*.pem
+*.key
+mdns-intercom
+Dockerfile
+docker-compose.yml

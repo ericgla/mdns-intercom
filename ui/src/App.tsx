@@ -1,0 +1,377 @@
+import {useEffect, useRef, useState} from 'react'
+import {
+  Info, LogOut, Megaphone, Menu as MenuIcon, Mic, MicOff, Monitor, Moon, Phone, PhoneOff, Play, QrCode, RefreshCw, Send,
+  Square, Sun, Trash2, Volume2, X,
+} from 'lucide-react'
+import {QRCodeSVG} from 'qrcode.react'
+
+import {Alert, AlertDescription} from '@/components/ui/alert'
+import {Badge} from '@/components/ui/badge'
+import {Button} from '@/components/ui/button'
+import {Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle} from '@/components/ui/card'
+import {Input} from '@/components/ui/input'
+import {Label} from '@/components/ui/label'
+import {Textarea} from '@/components/ui/textarea'
+import {ToggleGroup, ToggleGroupItem} from '@/components/ui/toggle-group'
+import * as intercom from '@/lib/intercom'
+import {useIntercom} from '@/lib/intercom'
+
+type Theme = 'system' | 'light' | 'dark'
+declare global {
+  interface Window { intercomTheme: {get(): Theme; set(value: Theme): void} }
+}
+
+const phases = {idle: '', incoming: 'Incoming call', dialing: 'Connecting', ringing: 'Ringing', active: 'On call'}
+
+const selected = 'data-[state=on]:bg-primary data-[state=on]:text-primary-foreground'
+
+function ThemePicker() {
+  const [theme, setTheme] = useState(window.intercomTheme.get)
+  return (
+    <ToggleGroup
+      type="single" variant="outline" spacing={0} aria-label="Theme" value={theme}
+      onValueChange={value => {
+        if (!value) return
+        window.intercomTheme.set(value as Theme)
+        setTheme(value as Theme)
+      }}
+    >
+      <ToggleGroupItem className={selected} value="system" aria-label="System theme" title="System"><Monitor /> System</ToggleGroupItem>
+      <ToggleGroupItem className={selected} value="light" aria-label="Light theme" title="Light"><Sun /> Light</ToggleGroupItem>
+      <ToggleGroupItem className={selected} value="dark" aria-label="Dark theme" title="Dark"><Moon /> Dark</ToggleGroupItem>
+    </ToggleGroup>
+  )
+}
+
+function Header() {
+  const {connected, connecting, deviceName} = useIntercom()
+  return (
+    <header className="flex flex-wrap items-end justify-between gap-3">
+      <h1 className="font-heading text-3xl font-bold tracking-tight sm:text-4xl">
+        <span className="text-brand">mDNS</span> Intercom
+      </h1>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {connected ? (
+          <Button
+            variant="outline" className="min-w-0 shrink rounded-full px-3" title="Disconnect"
+            aria-label={'Disconnect ' + deviceName} onClick={intercom.disconnect}
+          >
+            <span className="size-2 shrink-0 rounded-full bg-success" />
+            <span className="truncate">{deviceName}</span>
+            <LogOut className="text-muted-foreground" />
+          </Button>
+        ) : (
+          <Badge variant="outline" className="h-8 gap-2 px-3">
+            <span className="size-2 shrink-0 rounded-full bg-muted-foreground" />
+            {connecting ? 'Connecting' : 'Disconnected'}
+          </Badge>
+        )}
+        <Menu />
+      </div>
+    </header>
+  )
+}
+
+function Login() {
+  const {code, connecting} = useIntercom()
+  return (
+    <Card className="w-full max-w-md">
+      <CardHeader>
+        <CardTitle><h2>Connect to your home</h2></CardTitle>
+        <CardDescription>This browser remembers the code after you connect.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form className="grid gap-3" onSubmit={event => { event.preventDefault(); intercom.connect(code) }}>
+          <Label htmlFor="code">Access code</Label>
+          <Input
+            id="code" type="password" required autoComplete="current-password"
+            value={code} onChange={event => intercom.setCode(event.target.value)}
+          />
+          <Button className="justify-self-start" disabled={connecting}>Connect</Button>
+        </form>
+      </CardContent>
+    </Card>
+  )
+}
+
+function CallCard() {
+  const {phase, callPeer, startingMic, muted} = useIntercom()
+  if (phase === 'idle') return null
+  return (
+    <Card className="ring-2 ring-success/60" role="region" aria-labelledby="call-title">
+      <CardHeader>
+        <p role="status" className="font-heading text-xs font-semibold tracking-wide text-success">{phases[phase]}</p>
+        <CardTitle className="text-2xl wrap-anywhere"><h2 id="call-title">{callPeer}</h2></CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-wrap gap-2">
+        {phase === 'incoming' && (
+          <Button
+            size="lg" disabled={startingMic} onClick={intercom.answer}
+            className="bg-success text-success-foreground hover:bg-success/85"
+          >
+            <Phone /> Answer
+          </Button>
+        )}
+        {phase === 'active' && (
+          <Button size="lg" variant="outline" aria-pressed={muted} onClick={intercom.toggleMute}>
+            {muted ? <MicOff /> : <Mic />} {muted ? 'Unmute' : 'Mute'}
+          </Button>
+        )}
+        <Button size="lg" variant="destructive" onClick={intercom.hangup}>
+          <PhoneOff /> {phase === 'incoming' ? 'Decline' : 'Hang up'}
+        </Button>
+      </CardContent>
+    </Card>
+  )
+}
+
+// Shown on larger screens only. The QR code holds the access code, so it stays hidden until asked for.
+function PhoneLink() {
+  const {code} = useIntercom()
+  const [shown, setShown] = useState(false)
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+  return (
+    <div className="hidden gap-2 md:grid">
+      <p className="font-medium">Open on your phone</p>
+      <p className="text-muted-foreground">
+        {local
+          ? 'Open this page at its network address to get a QR code. Your phone cannot reach ' + location.hostname + '.'
+          : 'Scan a QR code to sign in on your phone. The intercom moves there and disconnects here.'}
+      </p>
+      {!local && (
+        <Button variant="outline" className="justify-self-start" aria-expanded={shown} onClick={() => setShown(!shown)}>
+          <QrCode /> {shown ? 'Hide QR code' : 'Show QR code'}
+        </Button>
+      )}
+      {shown && !local && (
+        <>
+          <QRCodeSVG
+            value={intercom.linkFor(code)} size={208} marginSize={4} level="M"
+            title="QR code that opens the intercom" className="rounded-lg"
+          />
+          <p className="text-muted-foreground">
+            This includes your access code. Anyone on your network who scans it can use the intercom.
+          </p>
+        </>
+      )}
+    </div>
+  )
+}
+
+function Menu() {
+  const {
+    menuOpen, connected, deviceName, savingName, nameError, nameStatus, channel, savingChannel, channelError, channelStatus, phase,
+  } = useIntercom()
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    if (menuOpen && !dialog.current?.open) dialog.current?.showModal()
+    if (!menuOpen) dialog.current?.close()
+  }, [menuOpen])
+  const field = (form: HTMLFormElement, name: string) => String(new FormData(form).get(name))
+  return (
+    <>
+      <Button variant="outline" size="icon-lg" aria-label="Menu" aria-haspopup="dialog" onClick={() => intercom.setMenu(true)}>
+        <MenuIcon />
+      </Button>
+      {/* A native dialog, because the usual menu components inject styles that the CSP blocks. */}
+      <dialog
+        ref={dialog} aria-labelledby="menu-title" 
+        // Background tabs deliver this event late, when the menu may be open again.
+        onClose={event => { if (!event.currentTarget.open) intercom.setMenu(false) }}
+        onClick={event => { if (event.target === event.currentTarget) intercom.setMenu(false) }}
+        className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-80 max-w-[88vw] border-l bg-popover text-sm text-popover-foreground shadow-xl backdrop:bg-black/60"
+      >
+        {menuOpen && (
+          <div className="grid min-h-full content-start gap-6 p-5">
+            <div className="flex items-center justify-between">
+              <h2 id="menu-title" className="font-heading text-lg font-medium">Settings</h2>
+              <Button variant="ghost" size="icon-lg" aria-label="Close menu" onClick={() => intercom.setMenu(false)}><X /></Button>
+            </div>
+            {connected && (
+              <>
+                <form className="grid gap-2" onSubmit={event => { event.preventDefault(); intercom.rename(field(event.currentTarget, 'name')) }}>
+                  <Label htmlFor="device-name">Device name</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      key={deviceName} id="device-name" name="name" defaultValue={deviceName} maxLength={40} autoComplete="off"
+                      aria-invalid={Boolean(nameError)} aria-describedby="name-hint name-status"
+                    />
+                    <Button disabled={savingName}>Save</Button>
+                  </div>
+                  <p id="name-hint" className="text-muted-foreground">Other devices see this name. Leave it blank to use the type of device.</p>
+                  <p id="name-status" role="status" className={(nameError ? 'text-destructive' : 'text-success') + ' empty:hidden'}>
+                    {nameError || nameStatus}
+                  </p>
+                </form>
+                <form className="grid gap-2" onSubmit={event => { event.preventDefault(); intercom.switchChannel(field(event.currentTarget, 'channel')) }}>
+                  <Label htmlFor="channel">Channel</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      key={channel} id="channel" name="channel" defaultValue={channel} maxLength={64} placeholder="Default channel"
+                      autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                      aria-invalid={Boolean(channelError)} aria-describedby="channel-hint channel-status"
+                    />
+                    <Button disabled={savingChannel || phase !== 'idle'}>Switch</Button>
+                  </div>
+                  <p id="channel-hint" className="text-muted-foreground">
+                    You can only call and broadcast to devices on the same channel. Capitals matter. Leave it blank for the default channel.
+                  </p>
+                  <p id="channel-status" role="status" className={(channelError ? 'text-destructive' : 'text-success') + ' empty:hidden'}>
+                    {channelError || channelStatus}
+                  </p>
+                </form>
+              </>
+            )}
+            <div className="grid gap-2">
+              <p className="font-medium">Theme</p>
+              <ThemePicker />
+            </div>
+            {connected && <PhoneLink />}
+          </div>
+        )}
+      </dialog>
+    </>
+  )
+}
+
+function RoomsCard() {
+  const {peers, scanning, phase, startingMic, recording, micOn, channel} = useIntercom()
+  const busy = phase !== 'idle' || startingMic || recording || micOn
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle><h2>Online devices</h2></CardTitle>
+        {channel && <CardDescription className="wrap-anywhere">On channel <span className="text-name">{channel}</span></CardDescription>}
+        <CardAction>
+          <Button variant="outline" disabled={scanning} onClick={intercom.refresh}>
+            <RefreshCw className={scanning ? 'animate-spin' : ''} /> Refresh
+          </Button>
+        </CardAction>
+      </CardHeader>
+      <CardContent>
+        <p role="status" className="text-muted-foreground empty:hidden">
+          {scanning ? 'Looking for devices…' : peers.length ? '' : 'No devices found. Check that they are on the same network.'}
+        </p>
+        <ul className="divide-y">
+          {peers.map(peer => (
+            <li key={peer.name} className="flex min-h-12 items-center justify-between gap-3 py-2">
+              <span className="min-w-0 wrap-anywhere text-name">{peer.name}</span>
+              {!peer.announce_only && (
+                <Button disabled={busy} aria-label={'Call ' + peer.name} onClick={() => intercom.startCall(peer.name)}>
+                  <Phone /> Call
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  )
+}
+
+function BroadcastCard() {
+  const {message, recording, clipFrames, saving, phase, startingMic, micOn, broadcastStatus, peers, sendTo} = useIntercom()
+  const hasClip = clipFrames > 0
+  const busy = saving || phase !== 'idle' || startingMic
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle><h2>Broadcast</h2></CardTitle>
+        <CardDescription>Send a voice recording, text or both.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form className="grid gap-3" onSubmit={event => { event.preventDefault(); intercom.broadcast() }}>
+          <Label htmlFor="send-to">Send to</Label>
+          <select
+            id="send-to" value={sendTo} disabled={saving} onChange={event => intercom.setSendTo(event.target.value)}
+            className="h-9 w-full min-w-0 rounded-lg border border-input bg-background px-2.5 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 md:text-sm dark:bg-muted pointer-coarse:h-11"
+          >
+            <option value="">All devices</option>
+            {peers.map(peer => <option key={peer.name} value={peer.name}>{peer.name}</option>)}
+            {sendTo && !peers.some(peer => peer.name === sendTo) && <option value={sendTo}>{sendTo} (offline)</option>}
+          </select>
+          <Label htmlFor="message">Optional message to display with the broadcast</Label>
+          <Textarea
+            id="message" rows={3} maxLength={160} placeholder="Dinner is ready"
+            value={message} onChange={event => intercom.setMessage(event.target.value)}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button" variant={recording ? 'destructive' : 'outline'}
+              disabled={busy || (micOn && !recording)} onClick={intercom.toggleRecording}
+            >
+              {recording ? <Square /> : <Mic />}
+              {recording ? 'Stop recording' : hasClip ? 'Record again' : 'Record'}
+            </Button>
+            {hasClip && !recording && (
+              <Button type="button" variant="ghost" disabled={saving} onClick={intercom.discardClip}>
+                <Trash2 /> Discard
+              </Button>
+            )}
+            <Button disabled={busy || recording || (!hasClip && !message.trim())}>{sendTo ? <Send /> : <Megaphone />} {sendTo ? 'Send' : 'Broadcast'}</Button>
+          </div>
+          <p role="status" className="text-muted-foreground empty:hidden">{broadcastStatus}</p>
+        </form>
+      </CardContent>
+    </Card>
+  )
+}
+
+function AnnouncementsCard() {
+  const {announcements, audioBlocked} = useIntercom()
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle><h2>Received broadcasts</h2></CardTitle>
+        {audioBlocked && (
+          <CardAction>
+            <Button variant="outline" onClick={() => void intercom.unlockAudio()}><Volume2 /> Enable audio</Button>
+          </CardAction>
+        )}
+      </CardHeader>
+      <CardContent>
+        {!announcements.length && <p className="text-muted-foreground">Broadcasts from other devices appear here while you're connected.</p>}
+        <ul className="divide-y" aria-live="polite">
+          {announcements.map(({id, from, text, audio}) => (
+            <li key={id} className="flex items-center justify-between gap-3 py-2">
+              <div className="min-w-0 wrap-anywhere">
+                <strong className="font-medium text-name">{from}</strong>
+                {text && <p className="whitespace-pre-wrap">{text}</p>}
+              </div>
+              {audio && (
+                <Button variant="outline" aria-label={'Play broadcast from ' + from} onClick={() => void intercom.replay(audio)}>
+                  <Play /> Play
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  )
+}
+
+export function App() {
+  const {connected, notice} = useIntercom()
+  return (
+    <main className="mx-auto grid max-w-4xl gap-4 p-4 sm:p-8">
+      <Header />
+      {notice && (
+        <Alert role="status" className="border-notice/40">
+          <Info className="text-notice" />
+          <AlertDescription className="text-foreground">{notice}</AlertDescription>
+        </Alert>
+      )}
+      {connected ? (
+        <>
+          <CallCard />
+          <div className="grid items-start gap-4 md:grid-cols-2">
+            <RoomsCard />
+            <BroadcastCard />
+          </div>
+          <AnnouncementsCard />
+        </>
+      ) : <Login />}
+    </main>
+  )
+}
