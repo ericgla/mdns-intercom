@@ -8,8 +8,6 @@ It uses the same call protocol as [TECHO5](https://github.com/HuskerMinion/techo
 
 [Watch the video with sound](docs/intro.mp4) (34 seconds)
 
-![The intercom page, with a new broadcast from the kitchen, online devices to call, a broadcast panel and received broadcasts](docs/screenshot.png)
-
 ## Run it on your home network
 
 1. Pick a host that is always on. The host and all of your devices must be on the same local network, with mDNS (multicast DNS) allowed between them. Guest networks, separate VLANs and Wi-Fi client isolation often block it. Install Go 1.26 or newer and Node.js 22 or newer on the host, or use the included `docker-compose.yml`, which builds everything in Docker.
