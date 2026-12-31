@@ -1,6 +1,6 @@
 # mDNS Intercom
 
-Make and answer calls between devices around your home from a desktop or mobile browser. The bridge advertises each connected browser as its own device over mDNS, speaks the firmware's encrypted intercom protocol, and exchanges signed announcements with the devices on your LAN.
+Make and answer calls between devices around your home from a desktop or mobile browser. The bridge advertises each connected browser as its own device over mDNS and exchanges signed announcements with the devices on your LAN.
 
 It uses the same call protocol as [TECHO5](https://github.com/HuskerMinion/techo5) devices, so it can call them and they can call it.
 
