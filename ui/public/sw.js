@@ -46,6 +46,15 @@ self.addEventListener('message', event => {
   if (event.data === 'save') event.waitUntil(saveCopy().catch(() => {}));
 });
 
+// The tag alone should replace an older notification, but on iPhones both stay, so this closes the older one first.
+async function show(title, options) {
+  try {
+    const shown = await self.registration.getNotifications();
+    for (const older of shown) if (older.tag === options.tag) older.close();
+  } catch { /* the new one matters more */ }
+  await self.registration.showNotification(title, options);
+}
+
 self.addEventListener('push', event => {
   let message = {};
   try { message = event.data.json(); } catch { /* shown as a generic notification */ }
@@ -58,7 +67,7 @@ self.addEventListener('push', event => {
   }[message.type] || ['mDNS Intercom', 'Tap to open the intercom.'];
   event.waitUntil(Promise.all([
     // The shared tag lets a missed call replace the notification of the call.
-    self.registration.showNotification(title, {
+    show(title, {
       body, tag: message.type === 'broadcast' ? 'broadcast-' + message.id : 'call', renotify: true, icon: '/icon-192.png', timestamp: message.time,
       requireInteraction: message.type === 'call',
       ...(message.type === 'call' && {vibrate: [400, 200, 400, 200, 400, 200, 400]}),
