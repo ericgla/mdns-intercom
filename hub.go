@@ -43,6 +43,7 @@ type hub struct {
 	vapidPrivate, vapidPublic string
 	pushClient                *http.Client
 	pushAllowed               func(endpoint string) bool
+	pushEvery                 time.Duration // between notifications of a call that is ringing
 }
 
 // portUse remembers who had a port. Devices keep a browser's address for a while, so
@@ -54,7 +55,7 @@ type portUse struct {
 
 func newHub(cfg config) *hub {
 	h := &hub{config: cfg, bridges: make(map[*bridge]bool), nonces: make(map[string]time.Time), records: make(map[string]*record)}
-	h.pushClient, h.pushAllowed = pushClient, allowedPush
+	h.pushClient, h.pushAllowed, h.pushEvery = pushClient, allowedPush, 10*time.Second
 	h.advertise = h.advertiseMDNS
 	h.browse = h.browseMDNS
 	return h
@@ -312,8 +313,7 @@ func (b *bridge) detach(c *browser) {
 	}
 	b.remember(func(*record) {})
 	if b.call != nil && !b.call.pushed {
-		b.call.pushed = true
-		b.notify("call", b.call.peer)
+		b.ringAwayLocked(b.call)
 	}
 	go b.hub.refreshOthers(b)
 }

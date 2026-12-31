@@ -105,8 +105,7 @@ func (b *bridge) reserve(owner *browser, name, phase string, conn net.Conn) *cal
 	})
 	b.statusLocked(phase, name, "")
 	if incoming && (b.client == nil || b.client.hidden) {
-		c.pushed = true
-		b.notify("call", name)
+		b.ringAwayLocked(c)
 	}
 	return c
 }

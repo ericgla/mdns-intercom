@@ -69,7 +69,7 @@ It must match exactly on every device, including capitals and hyphens. It is sep
 
 Without notifications, a browser is only online while its page is connected. To get calls and broadcasts when the page is closed or the phone is locked, open the menu and turn on **Notifications**. On an iPhone or iPad (iOS 16.4 or newer), add the page to the Home Screen first and open it from there.
 
-- The browser then stays in the device lists, marked **(Browser, away)**. Tap the notification to open the page, then select **Answer**. Calls ring for 55 seconds.
+- The browser then stays in the device lists, marked **(Browser, away)**. Tap the notification to open the page, then select **Answer**. Calls ring for 55 seconds, and the notification repeats every 10 seconds until then.
 - Unanswered calls appear under **Missed calls**, and as a notification if the page was not in view. The list stays until you clear it.
 - Broadcasts show their sender and text. Open the page to hear a recording. The bridge keeps the latest eight in memory until the page receives them, so restarting the bridge loses them.
 - Notifications go through the browser maker's service, such as Apple's, Google's or Mozilla's, so the bridge needs outgoing internet access. Their contents, including names and messages, are encrypted for your browser. The calls themselves never leave your network or VPN.

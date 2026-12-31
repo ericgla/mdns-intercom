@@ -217,6 +217,22 @@ func (b *bridge) notify(kind, from string) {
 	b.queue(map[string]any{"type": kind, "from": from, "missed": len(b.missedCalls())}, "call", ttl)
 }
 
+// ringAwayLocked notifies about an incoming call, and again while it rings, because phones
+// play only a short sound. It pauses while the page is in view, where the call rings.
+func (b *bridge) ringAwayLocked(c *call) {
+	if b.client == nil || b.client.hidden {
+		c.pushed = true
+		b.notify("call", c.peer)
+	}
+	time.AfterFunc(b.hub.pushEvery, func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.call == c && c.phase == "incoming" {
+			b.ringAwayLocked(c)
+		}
+	})
+}
+
 func (b *bridge) notifyBroadcast(m broadcast) {
 	b.queue(map[string]any{"type": "broadcast", "id": m.ID, "from": m.From, "text": m.Text}, "", time.Hour)
 }

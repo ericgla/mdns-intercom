@@ -146,6 +146,58 @@ func TestCallsReachAwayBrowser(t *testing.T) {
 	desk.lists("Phone", false)
 }
 
+func TestCallNotificationRepeats(t *testing.T) {
+	h, url := testHub(t, config{AccessCode: testCode})
+	h.pushEvery = 150 * time.Millisecond
+	if err := h.loadPush(""); err != nil {
+		t.Fatal(err)
+	}
+	status := http.StatusCreated
+	got, subscription := testPush(t, h, &status)
+	quiet := func(when string) {
+		t.Helper()
+		time.Sleep(100 * time.Millisecond) // for one that is on its way
+		for len(got) > 0 {
+			<-got
+		}
+		time.Sleep(500 * time.Millisecond)
+		if len(got) != 0 {
+			t.Errorf("still notifying %s", when)
+		}
+	}
+	desk := open(t, url, "one", "Desk", testCode)
+	phone := open(t, url, "two", "Phone", testCode)
+	phone.do(map[string]any{"action": "push", "push": subscription})
+	phone.until("push on", func(m map[string]any) bool { return m["type"] == "push" })
+	desk.lists("Phone", true)
+	phone.Close()
+	time.Sleep(200 * time.Millisecond)
+
+	desk.do(map[string]any{"action": "dial", "peer": "Phone"})
+	for range 3 {
+		waitPush(t, got)
+	}
+	phone = open(t, url, "two", "Phone", testCode)
+	id := phone.phase("incoming")
+	quiet("while the page is in view")
+	phone.do(map[string]any{"action": "hidden", "hidden": true})
+	waitPush(t, got) // out of view again
+	phone.do(map[string]any{"action": "answer", "id": id})
+	desk.phase("active")
+	quiet("after the answer")
+	phone.do(map[string]any{"action": "hangup", "id": id})
+	desk.phase("idle")
+
+	phone.Close()
+	time.Sleep(200 * time.Millisecond)
+	desk.do(map[string]any{"action": "dial", "peer": "Phone"})
+	deskID := desk.phase("ringing")
+	waitPush(t, got)
+	desk.do(map[string]any{"action": "hangup", "id": deskID})
+	desk.phase("idle")
+	quiet("after the caller gave up")
+}
+
 func TestBroadcastsReachAwayBrowser(t *testing.T) {
 	h, url := testHub(t, config{AccessCode: testCode, Channel: "home"})
 	if err := h.loadPush(""); err != nil {
