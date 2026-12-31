@@ -237,6 +237,8 @@ function NotificationSettings() {
   )
 }
 
+declare const __VERSION__: string // set by vite.config.ts
+
 function Menu() {
   const {
     menuOpen, connected, deviceName, savingName, nameError, nameStatus, channel, savingChannel, channelError, channelStatus, phase,
@@ -261,7 +263,7 @@ function Menu() {
         className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-80 max-w-[88vw] border-l bg-popover text-sm text-popover-foreground shadow-xl backdrop:bg-black/60"
       >
         {menuOpen && (
-          <div className="grid min-h-full content-start gap-6 p-5">
+          <div className="flex min-h-full flex-col gap-6 p-5">
             <div className="flex items-center justify-between">
               <h2 id="menu-title" className="font-heading text-lg font-medium">Settings</h2>
               <Button variant="ghost" size="icon-lg" aria-label="Close menu" onClick={() => intercom.setMenu(false)}><X /></Button>
@@ -307,6 +309,7 @@ function Menu() {
               <ThemePicker />
             </div>
             {connected && <PhoneLink />}
+            <p className="mt-auto text-xs text-muted-foreground">Version {__VERSION__}</p>
           </div>
         )}
       </dialog>
@@ -530,7 +533,7 @@ function AnnouncementsCard() {
 }
 
 export function App() {
-  const {connected, reconnecting, notice} = useIntercom()
+  const {connected, reconnecting, notice, updateReady, phase, recording} = useIntercom()
   return (
     <main className="mx-auto grid max-w-4xl gap-4 p-4 sm:p-8">
       <Header />
@@ -538,6 +541,12 @@ export function App() {
         <Alert role="status" className="border-notice/40">
           <Info className="text-notice" />
           <AlertDescription className="text-foreground">{notice}</AlertDescription>
+        </Alert>
+      )}
+      {connected && updateReady && (
+        <Alert role="status" className="flex flex-wrap items-center justify-between gap-3 border-notice/40">
+          <span>A new version is available.</span>
+          <Button disabled={phase !== 'idle' || recording} onClick={() => location.reload()}><RefreshCw /> Refresh now</Button>
         </Alert>
       )}
       {connected ? (

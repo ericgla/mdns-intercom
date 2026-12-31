@@ -1,7 +1,10 @@
 # Host networking is required: the Echos find the bridge over mDNS.
 services:
   mdns-intercom:
-    build: .
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-} # shown in the menu; the build date if empty
     image: mdns-intercom
     container_name: mdns-intercom
     network_mode: host

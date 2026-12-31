@@ -50,7 +50,7 @@ const offline = {
   savingPush: false,
   pushError: '',
 }
-let state = {...offline, newest: 0, notice: '', code: load(savedCode), message: '', audioBlocked: false, menuOpen: false}
+let state = {...offline, updateReady: false, newest: 0, notice: '', code: load(savedCode), message: '', audioBlocked: false, menuOpen: false}
 export type State = typeof state
 
 const listeners = new Set<() => void>()
@@ -362,6 +362,7 @@ export function connect(code: string) {
         pushKey = message.push_key ?? ''
         newVersion = (message.files ?? []).some((file: string) => !document.querySelector(`[src="${file}"], [href="${file}"]`))
           ? message.files.join() : ''
+        if (!newVersion) set({updateReady: false})
         set({connected: true, connecting: false, reconnecting: false, notice: '', scanning: true, deviceName: message.name, channel: load(savedChannel), pushOn: Boolean(message.push)})
         if (message.push) save(pushWanted, 'yes')
         if (load(pushWanted)) void renewPush()
@@ -613,7 +614,7 @@ export function broadcast() {
 function loadNewVersion() {
   if (!state.connected) return
   if (sessionStorage.getItem('intercom-reloaded') === newVersion || state.announcements.length) {
-    if (!state.notice) set({notice: 'A new version is available. Refresh the page to use it.'})
+    if (!state.updateReady) set({updateReady: true})
     return
   }
   if (!canPlay() || mic || state.clipFrames || state.saving || state.message || state.menuOpen) return

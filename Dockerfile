@@ -3,7 +3,8 @@ WORKDIR /src/ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --no-fund --no-audit
 COPY ui .
-RUN npm run build
+ARG VERSION
+RUN VERSION="$VERSION" npm run build
 
 FROM golang:1.26-alpine AS build
 WORKDIR /src

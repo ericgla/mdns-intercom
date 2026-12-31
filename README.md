@@ -63,7 +63,8 @@ It must match exactly on every device, including capitals and hyphens. It is sep
 - Broadcasts go to all devices unless you choose one under **Send to**. The choice returns to **All devices** after each delivery.
 - Broadcasts from other devices appear at the top of the page and under **Received broadcasts** while you are connected. Each shows when it arrived, and the trash can removes it from the list. The latest eight are kept until you disconnect. Incoming voice plays right away, even in an iPhone's silent mode, unless you are on a call or recording. Browsers block sound until you click or tap the page once after opening it, so a recording that arrives before that plays at your first click. **Play** replays an available clip.
 - Up to 10 browsers can be connected at once. Each is a separate device with its own name, channel and calls, and they can call each other. Opening the page in a second tab moves the intercom to that tab. Select the device name at the top of the page to disconnect.
-- After the bridge is updated, open pages reload by themselves once they are idle.
+- After the bridge is updated, open pages reload by themselves once they are idle. If a page can't, it shows **Refresh now**. The version is at the bottom of the menu: the date and ID of the commit it was built from.
+- With Docker, the version is the build date unless you set it: `VERSION=$(git show -s --date=format:%Y.%m.%d --format=%cd-%h) docker compose build`.
 
 ## Notifications while the page is closed
 
