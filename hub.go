@@ -286,6 +286,7 @@ func (b *bridge) attach(c *browser, name string) {
 	_ = c.send(map[string]any{"type": "ready", "name": name, "push_key": b.hub.vapidPublic, "push": b.subscription() != nil, "files": pageFiles()})
 	b.client = c
 	b.setPresent(true)
+	b.remember(func(*record) {})
 	b.sendMissedLocked()
 	if b.call != nil {
 		b.statusLocked(b.call.phase, b.call.peer, "")
@@ -306,12 +307,12 @@ func (b *bridge) detach(c *browser) {
 		b.finishLocked(b.call, "Browser disconnected")
 	}
 	b.client = nil
+	b.remember(func(*record) {}) // it was here until now
 	b.setPresent(false)
 	if !stays {
 		b.leave()
 		return
 	}
-	b.remember(func(*record) {})
 	if b.call != nil && !b.call.pushed {
 		b.ringAwayLocked(b.call)
 	}

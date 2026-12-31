@@ -21,7 +21,7 @@ import (
 const (
 	maxMissed = 20
 	// keepUnused is how long a browser that never comes back stays reachable.
-	keepUnused = 60 * 24 * time.Hour
+	keepUnused = 30 * 24 * time.Hour
 )
 
 type missedCall struct {
@@ -38,7 +38,7 @@ type record struct {
 	Port    int                   `json:"port"`
 	Push    *webpush.Subscription `json:"push,omitempty"` // set while notifications are on
 	Missed  []missedCall          `json:"missed,omitempty"`
-	Seen    time.Time             `json:"seen"`
+	Seen    time.Time             `json:"seen"` // last time it was connected
 }
 
 // pushState is saved next to the configuration. It holds a private key.
@@ -80,11 +80,11 @@ func (h *hub) loadPush(path string) error {
 }
 
 func (h *hub) savePush() error {
+	h.saving.Lock()
+	defer h.saving.Unlock()
 	if h.pushPath == "" {
 		return nil
 	}
-	h.saving.Lock()
-	defer h.saving.Unlock()
 	h.mu.Lock()
 	state := pushState{PublicKey: h.vapidPublic, PrivateKey: h.vapidPrivate, Browsers: []*record{}}
 	for _, r := range h.records {
@@ -111,7 +111,10 @@ func (b *bridge) remember(change func(r *record)) {
 		r = &record{ID: b.id}
 		h.records[b.id] = r
 	}
-	r.Name, r.Channel, r.Port, r.Seen = b.wanted, b.savedChannel, b.port, time.Now()
+	r.Name, r.Channel, r.Port = b.wanted, b.savedChannel, b.port
+	if b.present || r.Seen.IsZero() {
+		r.Seen = time.Now()
+	}
 	change(r)
 	if r.Push == nil && len(r.Missed) == 0 {
 		delete(h.records, b.id)
@@ -305,6 +308,44 @@ func (b *bridge) push(ctx context.Context, m pushMessage) {
 		}
 	case resp.StatusCode >= 300:
 		log.Printf("notification service refused a message for %s: %s", b.currentName(), resp.Status)
+	}
+}
+
+// cleanUp forgets browsers that have not been connected for a long time.
+func (h *hub) cleanUp(now time.Time) {
+	h.joining.Lock() // nobody returns meanwhile
+	defer h.joining.Unlock()
+	h.mu.Lock()
+	var unused []*bridge
+	for id, r := range h.records {
+		b := h.findLocked(id)
+		switch {
+		case b != nil && b.present:
+			r.Seen = now
+		case now.Sub(r.Seen) < keepUnused:
+		default:
+			delete(h.records, id)
+			if b != nil {
+				unused = append(unused, b)
+			}
+		}
+	}
+	h.mu.Unlock()
+	h.save()
+	for _, b := range unused {
+		log.Printf("%s was not used for %d days, so it is removed.", b.currentName(), int(keepUnused.Hours()/24))
+		b.mu.Lock()
+		if b.client == nil {
+			b.finishLocked(b.call, "")
+			b.leave()
+		}
+		b.mu.Unlock()
+	}
+}
+
+func (h *hub) cleanUpDaily() {
+	for now := range time.Tick(24 * time.Hour) {
+		h.cleanUp(now)
 	}
 }
 

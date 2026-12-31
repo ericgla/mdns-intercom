@@ -34,6 +34,17 @@ func testPush(t *testing.T, h *hub, status *int) (chan pushRequest, map[string]a
 	}}
 }
 
+// pushFile is a place to save to until the test ends.
+func pushFile(t *testing.T, h *hub) string {
+	path := filepath.Join(t.TempDir(), "push.json")
+	t.Cleanup(func() { // before the folder is removed
+		h.saving.Lock()
+		defer h.saving.Unlock()
+		h.pushPath = ""
+	})
+	return path
+}
+
 func waitPush(t *testing.T, got chan pushRequest) pushRequest {
 	t.Helper()
 	select {
@@ -52,7 +63,7 @@ func (b *testBrowser) missed(n int) []any {
 
 func TestCallsReachAwayBrowser(t *testing.T) {
 	h, url := testHub(t, config{AccessCode: testCode, Channel: "home"})
-	path := filepath.Join(t.TempDir(), "push.json")
+	path := pushFile(t, h)
 	if err := h.loadPush(path); err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +136,7 @@ func TestCallsReachAwayBrowser(t *testing.T) {
 		t.Fatalf("push.json: %v, %v", info, err)
 	}
 	restarted, _ := testHub(t, config{AccessCode: testCode, Channel: "home"})
+	pushFile(t, restarted) // only for its cleanup
 	if err := restarted.loadPush(path); err != nil || restarted.vapidPublic != h.vapidPublic {
 		t.Fatalf("reload: %v", err)
 	}
@@ -144,6 +156,60 @@ func TestCallsReachAwayBrowser(t *testing.T) {
 	waitPush(t, got)
 	desk.phase("idle")
 	desk.lists("Phone", false)
+}
+
+func TestCleanUp(t *testing.T) {
+	h, url := testHub(t, config{AccessCode: testCode})
+	path := pushFile(t, h)
+	if err := h.loadPush(path); err != nil {
+		t.Fatal(err)
+	}
+	status := http.StatusCreated
+	got, subscription := testPush(t, h, &status)
+	desk := open(t, url, "one", "Desk", testCode)
+	phone := open(t, url, "two", "Phone", testCode)
+	desk.lists("Phone", true)
+	for _, b := range []*testBrowser{desk, phone} {
+		b.do(map[string]any{"action": "push", "push": subscription})
+		b.until("push on", func(m map[string]any) bool { return m["type"] == "push" })
+	}
+	phone.Close()
+	time.Sleep(200 * time.Millisecond)
+	seen := func(id string) time.Time {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if r := h.records[id]; r != nil {
+			return r.Seen
+		}
+		return time.Time{}
+	}
+	left := seen("two")
+
+	// A missed call does not count as being used.
+	desk.do(map[string]any{"action": "dial", "peer": "Phone"})
+	waitPush(t, got)
+	desk.do(map[string]any{"action": "hangup", "id": desk.phase("ringing")})
+	desk.phase("idle")
+	waitPush(t, got) // about the missed call
+	h.mu.Lock()
+	missed := len(h.records["two"].Missed)
+	h.mu.Unlock()
+	if missed != 1 || !seen("two").Equal(left) {
+		t.Errorf("%d missed calls, seen %v, want %v", missed, seen("two"), left)
+	}
+
+	h.cleanUp(left.Add(29 * 24 * time.Hour))
+	if seen("two").IsZero() || len(h.all()) != 2 {
+		t.Error("removed after 29 days")
+	}
+	h.cleanUp(left.Add(31 * 24 * time.Hour))
+	desk.lists("Phone", false)
+	if !seen("two").IsZero() || seen("one").IsZero() || onlyBridge(t, h).currentName() != "Desk" {
+		t.Error("after 31 days, only the connected browser should remain")
+	}
+	if again := open(t, url, "two", "Phone", testCode); again.hello["type"] != "ready" || again.hello["push"] != false {
+		t.Errorf("could not come back: %v", again.hello)
+	}
 }
 
 func TestCallNotificationRepeats(t *testing.T) {

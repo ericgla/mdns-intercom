@@ -209,6 +209,7 @@ func run(cfg config, pushPath string) error {
 		return fmt.Errorf("notifications: %w", err)
 	}
 	go h.restore(context.Background())
+	go h.cleanUpDaily()
 	errs := make(chan error, 1)
 
 	// Go does not know this type, and minimal containers have no MIME database.

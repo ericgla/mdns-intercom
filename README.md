@@ -73,7 +73,7 @@ Without notifications, a browser is only online while its page is connected. To 
 - Unanswered calls appear under **Missed calls**, and as a notification if the page was not in view. The list stays until you clear it.
 - Broadcasts show their sender and text. Open the page to hear a recording. The bridge keeps the latest eight in memory until the page receives them, so restarting the bridge loses them.
 - Notifications go through the browser maker's service, such as Apple's, Google's or Mozilla's, so the bridge needs outgoing internet access. Their contents, including names and messages, are encrypted for your browser. The calls themselves never leave your network or VPN.
-- The bridge keeps its notification keys, subscriptions and missed calls in `push.json` next to `config.json`. Treat that file as a secret. A browser that has not connected for 60 days is removed.
+- The bridge keeps its notification keys, subscriptions and missed calls in `push.json` next to `config.json`. Treat that file as a secret. A browser that has not connected for 30 days is removed.
 
 ## Away from home
 
