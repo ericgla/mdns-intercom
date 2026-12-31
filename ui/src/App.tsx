@@ -93,7 +93,7 @@ function Scanner({onClose}: {onClose(): void}) {
   return (
     <div className="grid gap-3">
       <p className="text-muted-foreground">
-        On a computer that is signed in, open the menu and select <strong>Show QR code</strong>. Then point your camera at it.
+        On a device that is signed in, open the menu and select <strong>Show QR code</strong>. Then point your camera at it.
       </p>
       <video
         ref={video} muted playsInline aria-label="Camera"
@@ -182,18 +182,21 @@ function CallCard() {
   )
 }
 
-// Shown on larger screens only. The QR code holds the access code, so it stays hidden until asked for.
+// The QR code holds the access code, so it stays hidden until asked for.
 function PhoneLink() {
   const {code} = useIntercom()
   const [shown, setShown] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  // On a phone, the QR code opens below the visible part of the menu.
+  useEffect(() => { if (shown) box.current?.scrollIntoView({block: 'end'}) }, [shown])
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
   return (
-    <div className="hidden gap-2 md:grid">
-      <p className="font-medium">Open on your phone</p>
+    <div ref={box} className="grid gap-2">
+      <p className="font-medium">Open on another device</p>
       <p className="text-muted-foreground">
         {local
-          ? 'Open this page at its network address to get a QR code. Your phone cannot reach ' + location.hostname + '.'
-          : 'Scan this QR code with your phone to sign in without typing the access code.'}
+          ? 'Open this page at its network address to get a QR code. Other devices cannot reach ' + location.hostname + '.'
+          : 'Scan this QR code with a phone or tablet to sign in without typing the access code.'}
       </p>
       {!local && (
         <Button variant="outline" className="justify-self-start" aria-expanded={shown} onClick={() => setShown(!shown)}>
