@@ -4,9 +4,9 @@ Make and answer calls between devices around your home from a desktop or mobile 
 
 It uses the same call protocol as [TECHO5](https://github.com/HuskerMinion/techo5) devices, so it can call them and they can call it.
 
-[![Animated preview: calling a phone from a desktop browser, broadcasting to every device, and a call notification on a locked phone](docs/intro.webp)](docs/intro.mp4)
+[![Animated preview: calling a phone from a desktop browser, broadcasting to every device or through an AI agent, and call and broadcast notifications on a locked phone](docs/intro.webp)](docs/intro.mp4)
 
-[Watch the video with sound](docs/intro.mp4) (34 seconds)
+[Watch the video with sound](docs/intro.mp4) (38 seconds)
 
 ## Run it on your home network
 
