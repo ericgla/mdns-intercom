@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,7 +22,9 @@ type browser struct {
 	mu          sync.Mutex
 	writeMu     sync.Mutex
 	peers       []peer
+	missed      map[string]int // searches in a row that missed a listed device
 	discovering atomic.Bool
+	waiting     atomic.Bool // the browser asked for a list and has no answer yet
 	device      string // device type, such as iPhone
 	wanted      string // name before any number, guarded by the bridge mutex
 	channel     string // empty for the default, guarded by the bridge mutex
@@ -76,19 +79,56 @@ func (c *browser) targets() []peer {
 	return c.peers
 }
 
-func (b *bridge) refresh(c *browser) {
+// refreshInterval is how often a connected browser's device list updates by itself.
+const refreshInterval = 15 * time.Second
+
+// refresh looks for devices in the background. A quiet refresh only reports changes.
+func (b *bridge) refresh(c *browser, quiet bool) {
+	if !quiet {
+		c.waiting.Store(true) // answered by the current search if one is running
+	}
 	if !c.discovering.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
-		peers := b.discover(c.ctx)
+		found := b.discover(c.ctx)
+		if c.ctx.Err() != nil {
+			return
+		}
 		c.mu.Lock()
+		peers := mergePeers(c.peers, found, c.missed)
+		changed := !slices.Equal(peers, c.peers)
 		c.peers = peers
 		c.mu.Unlock()
 		c.discovering.Store(false)
-		_ = c.send(map[string]any{"type": "peers", "peers": peers})
+		if c.waiting.Swap(false) || changed {
+			_ = c.send(map[string]any{"type": "peers", "peers": peers})
+		}
 		b.checkName(c)
 	}()
+}
+
+// mergePeers keeps a device that one search missed, because devices sometimes answer
+// late, and drops it when a second search in a row misses it.
+func mergePeers(listed, found []peer, missed map[string]int) []peer {
+	merged := slices.Clone(found)
+	for _, old := range listed {
+		if slices.ContainsFunc(found, func(p peer) bool { return strings.EqualFold(p.Name, old.Name) }) {
+			delete(missed, old.Name)
+			continue
+		}
+		renamed := slices.ContainsFunc(found, func(p peer) bool { return p.address() == old.address() })
+		missed[old.Name]++
+		if renamed || missed[old.Name] > 1 {
+			delete(missed, old.Name)
+			continue
+		}
+		merged = append(merged, old)
+	}
+	slices.SortFunc(merged, func(a, b peer) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	return merged
 }
 
 var upgrade = websocket.Upgrader{HandshakeTimeout: 5*time.Second}
@@ -107,7 +147,7 @@ func (b *bridge) connectBrowser(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	c := &browser{socket: s, ctx: ctx, peers: b.config.Peers, device: cmd.Device}
+	c := &browser{socket: s, ctx: ctx, peers: b.config.Peers, missed: make(map[string]int), device: cmd.Device}
 	want := sha256.Sum256([]byte(b.config.AccessCode))
 	got := sha256.Sum256([]byte(cmd.Code))
 	if cmd.Action != "hello" || subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
@@ -166,10 +206,14 @@ func (b *bridge) connectBrowser(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		ticker := time.NewTicker(12*time.Second)
 		defer ticker.Stop()
+		search := time.NewTicker(refreshInterval)
+		defer search.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-search.C:
+				b.refresh(c, true)
 			case <-ticker.C:
 				if err := s.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
 					s.Close()
@@ -178,7 +222,7 @@ func (b *bridge) connectBrowser(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	b.refresh(c)
+	b.refresh(c, false)
 	for {
 		kind, payload, err := s.ReadMessage()
 		if err != nil {
@@ -197,7 +241,7 @@ func (b *bridge) connectBrowser(w http.ResponseWriter, r *http.Request) {
 		}
 		switch cmd.Action {
 		case "refresh": 
-			b.refresh(c)
+			b.refresh(c, false)
 		case "rename":
 			b.rename(c, cmd.Name)
 		case "channel":
@@ -283,7 +327,7 @@ func (b *bridge) switchChannel(c *browser, requested string) {
 	c.channel = channel
 	b.mu.Unlock()
 	_ = c.send(map[string]string{"type": "channel", "saved": channel})
-	b.refresh(c) // also checks that the device name is still free
+	b.refresh(c, false) // also checks that the device name is still free
 }
 
 func (b *bridge) startCall(c *browser, name string) {
