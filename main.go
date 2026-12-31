@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"embed"
 	"errors"
 	"flag"
@@ -18,8 +17,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-
-	"github.com/libp2p/zeroconf/v2"
 )
 
 // The service name is part of the call protocol. Devices find each other by it.
@@ -52,17 +49,22 @@ type config struct {
 	Peers      []peer `json:"peers"`
 }
 
+// bridge is one connected browser's presence on the network.
 type bridge struct {
-	config config
-	mu sync.Mutex
-	name string // room name in use, guarded by mu
-	renamed chan struct{}
-	rooms []peer // other rooms found by the last discovery, guarded by mu
-	client *browser
-	call *call
-	nonces map[string]time.Time
-	publishing bool
+	hub        *hub
+	config     config
+	owner      *browser
+	port       int
+	listener   net.Listener
+	done       chan struct{} // closed when the browser has left the network
+	renamed    chan struct{}
 	handshakes chan struct{}
+	name       string // device name in use, guarded by the hub mutex
+
+	mu         sync.Mutex
+	client     *browser // owner, or nil once it has disconnected
+	call       *call
+	publishing bool
 }
 
 func validName(name string) bool {
@@ -106,7 +108,7 @@ func channelName(channel string) (string, error) {
 	return channel, nil
 }
 
-// currentChannel is the connected browser's channel, or the default from the configuration.
+// currentChannel is the browser's channel, or the default from the configuration.
 func (b *bridge) currentChannel() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -117,28 +119,9 @@ func (b *bridge) currentChannel() string {
 }
 
 func (b *bridge) currentName() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.hub.mu.Lock()
+	defer b.hub.mu.Unlock()
 	return b.name
-}
-
-// setNameLocked is called with the bridge mutex held. run re-advertises the room.
-func (b *bridge) setNameLocked(name string) {
-	if b.name == name {
-		return
-	}
-	b.name = name
-	select {
-	case b.renamed <- struct{}{}:
-	default:
-	}
-}
-
-func (b *bridge) advertise(name string) (*zeroconf.Server, error) {
-	hostHash := sha256.Sum256([]byte(b.config.Name + "@" + b.config.LANIP))
-	return zeroconf.RegisterProxy(name, service, domain, b.config.LANPort,
-		fmt.Sprintf("mdns-intercom-%x", hostHash[:6]), []string{b.config.LANIP},
-		[]string{"name=" + name}, nil)
 }
 
 func readConfig(path string) (config, error) {
@@ -162,7 +145,7 @@ func readConfig(path string) (config, error) {
 	if cfg.LANPort == 0 {
 		cfg.LANPort = 8181
 	}
-	if cfg.LANPort < 1 || cfg.LANPort > 65535 {
+	if cfg.LANPort < 1 || cfg.LANPort > 65535-maxBrowsers+1 {
 		return cfg, errors.New("invalid LAN port")
 	}
 	if cfg.WebListen == "" {
@@ -190,38 +173,20 @@ func readConfig(path string) (config, error) {
 }
 
 func run(cfg config) error {
-	b := &bridge{config: cfg, name: cfg.Name, renamed: make(chan struct{}, 1), nonces: make(map[string]time.Time), handshakes: make(chan struct{}, 4)}
-	lanMux := http.NewServeMux()
-	lanMux.HandleFunc("GET /intercom", b.incomingCall)
-	lanMux.HandleFunc("POST /announce", b.incomingAnnouncement)
-	lan := &http.Server{Handler: lanMux, ReadTimeout: 8*time.Second, WriteTimeout: 8*time.Second}
-	listener, err := net.Listen("tcp4", net.JoinHostPort(cfg.LANIP, strconv.Itoa(cfg.LANPort)))
+	// Browsers get their ports as they connect, so check the address now.
+	probe, err := net.Listen("tcp4", net.JoinHostPort(cfg.LANIP, "0"))
 	if err != nil {
-		return err
+		return fmt.Errorf("lan_ip: %w", err)
 	}
-	defer listener.Close()
-	errs := make(chan error, 2)
-	go func() { errs <- lan.Serve(listener) }()
-	// Look for other rooms first, so this one does not start with a name in use.
-	rooms := b.discover(context.Background())
-	b.mu.Lock()
-	b.name = uniqueName(cfg.Name, rooms)
-	advertised := b.name
-	b.mu.Unlock()
-	mdns, err := b.advertise(advertised)
-	if err != nil {
-		return fmt.Errorf("advertising this device over mDNS: %w", err)
-	}
-	defer func() {
-		if mdns != nil {
-			mdns.Shutdown()
-		}
-	}()
+	probe.Close()
+	h := newHub(cfg)
+	go h.discover(context.Background(), nil) // names in use, for the first browser
+	errs := make(chan error, 1)
 
 	// Go does not know this type, and minimal containers have no MIME database.
 	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
 	webMux := http.NewServeMux()
-	webMux.HandleFunc("GET /socket", b.connectBrowser)
+	webMux.HandleFunc("GET /socket", h.connectBrowser)
 	static, err := fs.Sub(assets, "web")
 	if err != nil {
 		return err
@@ -244,35 +209,9 @@ func run(cfg config) error {
 			errs <- web.ListenAndServe()
 		}
 	}()
-	log.Printf("%s advertised on %s. Browser listener on %s.", advertised, listener.Addr(), cfg.WebListen)
-	for {
-		select {
-		case err := <-errs:
-			return err
-		case <-b.renamed:
-			name := b.currentName()
-			if name == advertised && mdns != nil {
-				continue
-			}
-			if mdns != nil {
-				mdns.Shutdown()
-			}
-			mdns, err = b.advertise(name)
-			if err != nil {
-				mdns = nil
-				log.Printf("advertising %s over mDNS: %v", name, err)
-				time.AfterFunc(5*time.Second, func() {
-					select {
-					case b.renamed <- struct{}{}:
-					default:
-					}
-				})
-				continue
-			}
-			advertised = name
-			log.Printf("Now advertised as %s.", name)
-		}
-	}
+	log.Printf("Browser listener on %s. Connected browsers use ports %d to %d on %s.",
+		cfg.WebListen, cfg.LANPort, cfg.LANPort+maxBrowsers-1, cfg.LANIP)
+	return <-errs
 }
 
 func main() {

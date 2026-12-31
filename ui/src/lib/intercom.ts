@@ -7,11 +7,12 @@ import {
 
 export type Peer = {name: string; ip: string; port: number; announce_only?: boolean}
 export type Phase = 'idle' | 'incoming' | 'dialing' | 'ringing' | 'active'
-export type Announcement = {id: number; from: string; text: string; audio?: ArrayBuffer}
+export type Announcement = {id: number; from: string; text: string; received: Date; audio?: ArrayBuffer}
 
 const savedCode = 'intercom-access-code'
 const savedName = 'intercom-device-name'
 const savedChannel = 'intercom-channel'
+const savedBrowser = 'intercom-browser-id'
 const nameOffered = 'intercom-name-offered'
 const audioPrompt = 'Click anywhere to turn on sound for incoming calls.'
 
@@ -67,6 +68,7 @@ let micVersion = 0
 let recorded: ArrayBuffer[] = []
 let audioReady = false
 let announcementID = 0
+let lastPlayed: ArrayBuffer | undefined
 
 // Storage throws when the browser blocks site data; login still works without it.
 function load(key: string) {
@@ -77,6 +79,16 @@ function save(key: string, value: string) {
     if (value) localStorage.setItem(key, value)
     else localStorage.removeItem(key)
   } catch { /* not remembered */ }
+}
+
+// Tells the server that a new connection is this browser again, and not another device.
+let newBrowserID = ''
+function browserID() {
+  const saved = load(savedBrowser)
+  if (saved) return saved
+  newBrowserID ||= crypto.randomUUID()
+  save(savedBrowser, newBrowserID)
+  return newBrowserID
 }
 
 // Browsers do not reveal the device's own name, so the default is its type.
@@ -204,11 +216,22 @@ function callChanged(message: {phase: Phase; id: number; peer: string; detail?: 
   if (message.detail) set({notice: message.detail})
 }
 
+function play(audio: ArrayBuffer) {
+  lastPlayed = audio
+  return playAnnouncement(audio)
+}
+
+export function removeAnnouncement(id: number) {
+  const removed = state.announcements.find(entry => entry.id === id)
+  if (removed?.audio && removed.audio === lastPlayed) stopAnnouncement()
+  set({announcements: state.announcements.filter(entry => entry.id !== id)})
+}
+
 function addAnnouncement(message: {from?: string; text?: string; voice?: string}) {
   const audio = message.voice ? Uint8Array.from(atob(message.voice), char => char.charCodeAt(0)).buffer : undefined
-  const entry = {id: ++announcementID, from: message.from || 'Another device', text: message.text ?? '', audio}
+  const entry = {id: ++announcementID, from: message.from || 'Another device', text: message.text ?? '', received: new Date(), audio}
   set({announcements: [entry, ...state.announcements].slice(0, 8)})
-  if (audio && state.phase === 'idle' && !state.recording && !state.startingMic && !playAnnouncement(audio)) {
+  if (audio && state.phase === 'idle' && !state.recording && !state.startingMic && !play(audio)) {
     set({audioBlocked: true})
   }
 }
@@ -220,7 +243,7 @@ export async function replay(audio: ArrayBuffer) {
   }
   try {
     await enableAudio()
-    playAnnouncement(audio)
+    play(audio)
     set({audioBlocked: false})
   } catch (error) {
     set({notice: errorText(error)})
@@ -237,8 +260,7 @@ function takeLinkCode() {
   return code
 }
 
-// takeover moves the intercom here from another browser, unless that one is on a call.
-export function connect(code: string, takeover = false) {
+export function connect(code: string) {
   if (socket) return
   if (!window.isSecureContext) {
     set({notice: 'Open the intercom over HTTPS to enable the microphone.'})
@@ -253,7 +275,7 @@ export function connect(code: string, takeover = false) {
   socket = current
   current.binaryType = 'arraybuffer'
   current.onopen = async () => {
-    current.send(JSON.stringify({action: 'hello', code, name: load(savedName), channel: load(savedChannel), device: await device, takeover}))
+    current.send(JSON.stringify({action: 'hello', code, name: load(savedName), channel: load(savedChannel), device: await device, browser: browserID()}))
   }
   current.onmessage = ({data}) => {
     if (current !== socket) return
@@ -432,9 +454,9 @@ export function start() {
   }
   window.addEventListener('hashchange', () => {
     const code = takeLinkCode()
-    if (code && !socket) connect(code, true)
+    if (code && !socket) connect(code)
   })
   const linkCode = takeLinkCode()
-  if (linkCode) connect(linkCode, true)
+  if (linkCode) connect(linkCode)
   else if (state.code) connect(state.code)
 }

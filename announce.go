@@ -79,25 +79,32 @@ func (b *bridge) incomingAnnouncement(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	owner := b.client
-	for nonce, until := range b.nonces {
-		if now.After(until) {
-			delete(b.nonces, nonce)
-		}
-	}
-	if _, seen := b.nonces[fields[2]]; seen || len(b.nonces) >= 4096 {
-		b.mu.Unlock()
+	b.mu.Unlock()
+	if owner != nil && !b.hub.firstUse(strconv.Itoa(b.port)+" "+fields[2], now, time.Unix(sent, 0).Add(announceSkew+time.Second)) {
 		http.Error(w, "Repeated announcement or busy", http.StatusForbidden)
 		return
 	}
-	if owner != nil {
-		b.nonces[fields[2]] = time.Unix(sent, 0).Add(announceSkew + time.Second)
-	}
-	b.mu.Unlock()
 	if owner == nil || owner.send(map[string]any{"type":"announcement", "from":name, "text":msg, "voice":audio}) != nil {
 		http.Error(w, "Browser unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// firstUse records an announcement so that a copy of it is refused, even after the browser reconnects.
+func (h *hub) firstUse(nonce string, now, until time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for old, expires := range h.nonces {
+		if now.After(expires) {
+			delete(h.nonces, old)
+		}
+	}
+	if _, seen := h.nonces[nonce]; seen || len(h.nonces) >= 4096 {
+		return false
+	}
+	h.nonces[nonce] = until
+	return true
 }
 
 var announceClient = &http.Client{

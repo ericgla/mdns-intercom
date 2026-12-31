@@ -136,7 +136,7 @@ function PhoneLink() {
       <p className="text-muted-foreground">
         {local
           ? 'Open this page at its network address to get a QR code. Your phone cannot reach ' + location.hostname + '.'
-          : 'Scan a QR code to sign in on your phone. The intercom moves there and disconnects here.'}
+          : 'Scan a QR code to sign in on your phone. This browser stays connected.'}
       </p>
       {!local && (
         <Button variant="outline" className="justify-self-start" aria-expanded={shown} onClick={() => setShown(!shown)}>
@@ -317,6 +317,8 @@ function BroadcastCard() {
   )
 }
 
+const receivedFormat = new Intl.DateTimeFormat(undefined, {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})
+
 function AnnouncementsCard() {
   const {announcements, audioBlocked} = useIntercom()
   return (
@@ -332,17 +334,26 @@ function AnnouncementsCard() {
       <CardContent>
         {!announcements.length && <p className="text-muted-foreground">Broadcasts from other devices appear here while you're connected.</p>}
         <ul className="divide-y" aria-live="polite">
-          {announcements.map(({id, from, text, audio}) => (
+          {announcements.map(({id, from, text, received, audio}) => (
             <li key={id} className="flex items-center justify-between gap-3 py-2">
               <div className="min-w-0 wrap-anywhere">
-                <strong className="font-medium text-name">{from}</strong>
+                <strong className="mr-2 font-medium text-name">{from}</strong>
+                <time dateTime={received.toISOString()} className="text-xs text-muted-foreground">{receivedFormat.format(received)}</time>
                 {text && <p className="whitespace-pre-wrap">{text}</p>}
               </div>
-              {audio && (
-                <Button variant="outline" aria-label={'Play broadcast from ' + from} onClick={() => void intercom.replay(audio)}>
-                  <Play /> Play
+              <div className="flex shrink-0 gap-2">
+                {audio && (
+                  <Button variant="outline" aria-label={'Play broadcast from ' + from} onClick={() => void intercom.replay(audio)}>
+                    <Play /> Play
+                  </Button>
+                )}
+                <Button
+                  variant="ghost" size="icon" title="Remove" aria-label={'Remove broadcast from ' + from}
+                  onClick={() => intercom.removeAnnouncement(id)}
+                >
+                  <Trash2 />
                 </Button>
-              )}
+              </div>
             </li>
           ))}
         </ul>

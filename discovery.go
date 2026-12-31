@@ -12,18 +12,7 @@ import (
 	"github.com/libp2p/zeroconf/v2"
 )
 
-// discover finds the other rooms and remembers them for choosing names.
-func (b *bridge) discover(ctx context.Context) []peer {
-	peers := b.browse(ctx)
-	if ctx.Err() == nil {
-		b.mu.Lock()
-		b.rooms = peers
-		b.mu.Unlock()
-	}
-	return peers
-}
-
-func (b *bridge) browse(ctx context.Context) []peer {
+func (h *hub) browseMDNS(ctx context.Context) []peer {
 	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	found := make(map[string]peer)
@@ -38,7 +27,7 @@ func (b *bridge) browse(ctx context.Context) []peer {
 			}
 			// On error before browsing starts, the library leaves entries open.
 			for len(entries) > 0 {
-				b.addDiscovered(found, <-entries)
+				h.addDiscovered(found, <-entries)
 			}
 			entries = nil
 		case entry, ok := <-entries:
@@ -46,10 +35,10 @@ func (b *bridge) browse(ctx context.Context) []peer {
 				entries = nil
 				continue
 			}
-			b.addDiscovered(found, entry)
+			h.addDiscovered(found, entry)
 		}
 	}
-	for _, p := range b.config.Peers {
+	for _, p := range h.config.Peers {
 		found[strings.ToLower(p.Name)] = p
 	}
 	if len(found) == 0 {
@@ -60,7 +49,7 @@ func (b *bridge) browse(ctx context.Context) []peer {
 	})
 }
 
-func (b *bridge) addDiscovered(found map[string]peer, entry *zeroconf.ServiceEntry) {
+func (h *hub) addDiscovered(found map[string]peer, entry *zeroconf.ServiceEntry) {
 	p := peer{Name: entry.Instance, Port: entry.Port}
 	for _, field := range entry.Text {
 		if name, ok := strings.CutPrefix(field, "name="); ok {
@@ -72,7 +61,7 @@ func (b *bridge) addDiscovered(found map[string]peer, entry *zeroconf.ServiceEnt
 	}
 	for _, addresses := range [][]net.IP{entry.AddrIPv4, entry.AddrIPv6} {
 		for _, ip := range addresses {
-			if ip.IsGlobalUnicast() && (ip.String() != b.config.LANIP || p.Port != b.config.LANPort) {
+			if ip.IsGlobalUnicast() {
 				p.IP = ip.String()
 				found[strings.ToLower(p.Name)] = p
 				return

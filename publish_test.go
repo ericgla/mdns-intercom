@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,15 +25,10 @@ func TestSendToOneDevice(t *testing.T) {
 		n, _ := strconv.Atoi(port)
 		return peer{Name: name, IP: host, Port: n}
 	}
-	b := &bridge{
-		config: config{Name: "Default", AccessCode: code, Channel: "home", Peers: []peer{
-			device("Kitchen", &kitchen, http.StatusNoContent), device("Office", &office, http.StatusForbidden),
-		}},
-		name: "Default", renamed: make(chan struct{}, 1),
-	}
-	server := httptest.NewServer(http.HandlerFunc(b.connectBrowser))
-	defer server.Close()
-	s, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	h, url := testHub(t, config{AccessCode: code, Channel: "home", Peers: []peer{
+		device("Kitchen", &kitchen, http.StatusNoContent), device("Office", &office, http.StatusForbidden),
+	}})
+	s, _, err := websocket.DefaultDialer.Dial(url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +57,7 @@ func TestSendToOneDevice(t *testing.T) {
 		if m["text"] != tc.text || delivered != tc.delivered || kitchen.Load() != tc.kitchen || office.Load() != tc.office {
 			t.Errorf("to %q: %v, Kitchen got %d, Office got %d", tc.to, m, kitchen.Load(), office.Load())
 		}
+		b := onlyBridge(t, h)
 		for busy := true; busy; time.Sleep(time.Millisecond) {
 			b.mu.Lock()
 			busy = b.publishing

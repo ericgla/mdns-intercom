@@ -1,8 +1,6 @@
 package main
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -12,12 +10,10 @@ import (
 
 func TestBrowserChannel(t *testing.T) {
 	const code = "test-access-code-1234"
-	b := &bridge{config: config{Name: "Default", AccessCode: code, Channel: "home"}, name: "Default", renamed: make(chan struct{}, 1)}
-	server := httptest.NewServer(http.HandlerFunc(b.connectBrowser))
-	defer server.Close()
+	h, url := testHub(t, config{AccessCode: code, Channel: "home"})
 	open := func(channel string) (*websocket.Conn, func(string) map[string]any) {
 		t.Helper()
-		s, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		s, _, err := websocket.DefaultDialer.Dial(url, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -34,7 +30,7 @@ func TestBrowserChannel(t *testing.T) {
 				}
 			}
 		}
-		_ = s.WriteJSON(map[string]any{"action": "hello", "code": code, "channel": channel, "takeover": true})
+		_ = s.WriteJSON(map[string]any{"action": "hello", "code": code, "channel": channel})
 		expect("ready")
 		// A reply to any command proves the browser is registered.
 		_ = s.WriteJSON(map[string]string{"action": "rename", "name": "Den"})
@@ -42,10 +38,8 @@ func TestBrowserChannel(t *testing.T) {
 		return s, expect
 	}
 
-	if got := b.currentChannel(); got != "home" {
-		t.Fatalf("channel without a browser: %q", got)
-	}
 	s, expect := open("")
+	b := onlyBridge(t, h)
 	defer s.Close()
 	for _, tc := range []struct{ request, want string }{
 		{" Channel 19 ", "Channel 19"}, {"", "home"}, {"19", "19"},
@@ -74,14 +68,12 @@ func TestBrowserChannel(t *testing.T) {
 
 	// Another browser has its own channel, and the default never changes.
 	second, _ := open("kids")
-	if got := b.currentChannel(); got != "kids" {
-		t.Errorf("second browser's channel: %q", got)
+	defer second.Close()
+	channels := map[string]int{}
+	for _, other := range h.all() {
+		channels[other.currentChannel()]++
 	}
-	second.Close()
-	for i := 0; b.currentChannel() != "home" && i < 50; i++ {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if got := b.currentChannel(); got != "home" || b.config.Channel != "home" {
-		t.Errorf("channel after disconnecting: %q", got)
+	if len(channels) != 2 || channels["19"] != 1 || channels["kids"] != 1 || h.config.Channel != "home" {
+		t.Errorf("channels in use: %v", channels)
 	}
 }

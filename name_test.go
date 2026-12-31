@@ -1,8 +1,7 @@
 package main
 
 import (
-	"net/http"
-	"net/http/httptest"
+	"context"
 	"strings"
 	"testing"
 
@@ -24,14 +23,9 @@ func TestRoomName(t *testing.T) {
 
 func TestBrowserDeviceName(t *testing.T) {
 	const code = "test-access-code-1234"
-	b := &bridge{
-		config: config{Name: "Default", AccessCode: code, Peers: []peer{{Name: "Kitchen", IP: "192.0.2.1", Port: 8181}}},
-		name:   "Default", renamed: make(chan struct{}, 1),
-		rooms: []peer{{Name: "Kitchen"}, {Name: "iPhone"}},
-	}
-	server := httptest.NewServer(http.HandlerFunc(b.connectBrowser))
-	defer server.Close()
-	s, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	h, url := testHub(t, config{AccessCode: code, Peers: []peer{{Name: "Kitchen", IP: "192.0.2.1", Port: 8181}}}, peer{Name: "Kitchen"}, peer{Name: "iPhone"})
+	h.discover(context.Background(), nil)
+	s, _, err := websocket.DefaultDialer.Dial(url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,13 +43,10 @@ func TestBrowserDeviceName(t *testing.T) {
 		}
 	}
 	_ = s.WriteJSON(map[string]string{"action": "hello", "code": code, "name": "Office PC", "device": "iPhone"})
-	if m := expect("ready"); m["name"] != "Office PC" || b.currentName() != "Office PC" {
+	m := expect("ready")
+	b := onlyBridge(t, h)
+	if m["name"] != "Office PC" || b.currentName() != "Office PC" {
 		t.Fatalf("hello name not applied: %v", m)
-	}
-	select {
-	case <-b.renamed:
-	default:
-		t.Fatal("rename did not request a new advertisement")
 	}
 	for _, tc := range []struct{ request, name, saved string }{
 		{" Sam's Phone ", "Sam's Phone", "Sam's Phone"},

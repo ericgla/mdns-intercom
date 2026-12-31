@@ -17,6 +17,7 @@ import (
 )
 
 type browser struct {
+	id          string // stays the same when this browser reconnects
 	socket      *websocket.Conn
 	ctx         context.Context
 	mu          sync.Mutex
@@ -26,7 +27,7 @@ type browser struct {
 	discovering atomic.Bool
 	waiting     atomic.Bool // the browser asked for a list and has no answer yet
 	device      string // device type, such as iPhone
-	wanted      string // name before any number, guarded by the bridge mutex
+	wanted      string // name before any number, guarded by the hub mutex
 	channel     string // empty for the default, guarded by the bridge mutex
 	callID      uint32          // guarded by the bridge mutex
 }
@@ -38,8 +39,7 @@ type browserCommand struct {
 	Name   string `json:"name"`
 	Device string `json:"device"`
 	Channel string `json:"channel"`
-	// Takeover moves the intercom from the connected browser to this one.
-	Takeover bool `json:"takeover"`
+	Browser string `json:"browser"`
 	ID     uint32 `json:"id"`
 	Text   string `json:"text"`
 	Voice  []byte `json:"voice"`
@@ -91,12 +91,13 @@ func (b *bridge) refresh(c *browser, quiet bool) {
 		return
 	}
 	go func() {
-		found := b.discover(c.ctx)
+		found := b.hub.discover(c.ctx, b)
 		if c.ctx.Err() != nil {
 			return
 		}
 		c.mu.Lock()
-		peers := mergePeers(c.peers, found, c.missed)
+		listed := slices.DeleteFunc(slices.Clone(c.peers), b.hub.left)
+		peers := mergePeers(listed, found, c.missed)
 		changed := !slices.Equal(peers, c.peers)
 		c.peers = peers
 		c.mu.Unlock()
@@ -133,7 +134,7 @@ func mergePeers(listed, found []peer, missed map[string]int) []peer {
 
 var upgrade = websocket.Upgrader{HandshakeTimeout: 5*time.Second}
 
-func (b *bridge) connectBrowser(w http.ResponseWriter, r *http.Request) {
+func (h *hub) connectBrowser(w http.ResponseWriter, r *http.Request) {
 	s, err := upgrade.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -147,28 +148,18 @@ func (b *bridge) connectBrowser(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	c := &browser{socket: s, ctx: ctx, peers: b.config.Peers, missed: make(map[string]int), device: cmd.Device}
-	want := sha256.Sum256([]byte(b.config.AccessCode))
+	c := &browser{socket: s, ctx: ctx, id: shortText(cmd.Browser, 64), peers: h.config.Peers, missed: make(map[string]int), device: cmd.Device}
+	want := sha256.Sum256([]byte(h.config.AccessCode))
 	got := sha256.Sum256([]byte(cmd.Code))
 	if cmd.Action != "hello" || subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
 		_ = c.send(map[string]string{"type": "denied", "text": "Access code did not match."})
 		return
 	}
 
-	b.mu.Lock()
-	if previous := b.client; previous != nil {
-		if !cmd.Takeover || b.call != nil {
-			busy := b.call != nil
-			b.mu.Unlock()
-			text := "This intercom is open in another browser. Disconnect it there first."
-			if cmd.Takeover && busy {
-				text = "This intercom is on a call in another browser. Try again when it ends."
-			}
-			_ = c.send(map[string]string{"type": "denied", "text": text})
-			return
-		}
-		_ = previous.send(map[string]string{"type": "denied", "text": "The intercom moved to another browser."})
-		previous.socket.Close()
+	b, err := h.join(c)
+	if err != nil {
+		_ = c.send(map[string]string{"type": "denied", "text": err.Error()})
+		return
 	}
 	var channelErr error
 	if cmd.Channel != "" {
@@ -178,10 +169,9 @@ func (b *bridge) connectBrowser(w http.ResponseWriter, r *http.Request) {
 	if nameErr != nil {
 		wanted, _ = b.wantedName(c, "")
 	}
-	name, nameText := b.useNameLocked(c, wanted)
+	name, nameText := b.useName(c, wanted)
+	go b.serve(ctx)
 	_ = c.send(map[string]string{"type": "ready", "name": name})
-	b.client = c
-	b.mu.Unlock()
 	if channelErr != nil {
 		c.notice("Your saved channel can't be used, so this device is on the default channel. " + channelErr.Error())
 	} else if nameErr != nil {
@@ -192,11 +182,8 @@ func (b *bridge) connectBrowser(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		// Another browser may have taken over already.
-		if b.client == c {
-			b.client = nil
-			b.finishLocked(b.call, "Browser disconnected")
-		}
+		b.finishLocked(b.call, "Browser disconnected")
+		b.client = nil
 	}()
 
 	_ = s.SetReadDeadline(time.Now().Add(35*time.Second))
@@ -223,6 +210,7 @@ func (b *bridge) connectBrowser(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	b.refresh(c, false)
+	h.refreshOthers(b)
 	for {
 		kind, payload, err := s.ReadMessage()
 		if err != nil {
@@ -268,12 +256,21 @@ func (b *bridge) wantedName(c *browser, requested string) (string, error) {
 	return b.config.Name, nil
 }
 
-// useNameLocked applies a wanted name, numbered if another room has it. The text
-// tells the user about a number. The bridge mutex must be held.
+// useName applies a wanted name, numbered if another device has it. The text tells
+// the user about a number.
+func (b *bridge) useName(c *browser, wanted string) (name, text string) {
+	b.hub.mu.Lock()
+	defer b.hub.mu.Unlock()
+	return b.useNameLocked(c, wanted)
+}
+
 func (b *bridge) useNameLocked(c *browser, wanted string) (name, text string) {
-	name = uniqueName(wanted, b.rooms)
+	name = uniqueName(wanted, b.hub.takenLocked(b))
 	c.wanted = wanted
-	b.setNameLocked(name)
+	if b.name != name {
+		b.name = name
+		b.readvertise()
+	}
 	if name != wanted {
 		text = "Another device is called " + wanted + ", so this device is using " + name + "."
 	}
@@ -282,14 +279,15 @@ func (b *bridge) useNameLocked(c *browser, wanted string) (name, text string) {
 
 // checkName moves a browser off a name that a new discovery found in use.
 func (b *bridge) checkName(c *browser) {
-	b.mu.Lock()
-	if b.client != c || uniqueName(b.name, b.rooms) == b.name {
-		b.mu.Unlock()
+	b.hub.mu.Lock()
+	if uniqueName(b.name, b.hub.takenLocked(b)) == b.name {
+		b.hub.mu.Unlock()
 		return
 	}
 	name, text := b.useNameLocked(c, c.wanted)
-	b.mu.Unlock()
+	b.hub.mu.Unlock()
 	_ = c.send(map[string]string{"type": "renamed", "name": name, "text": text})
+	b.hub.refreshOthers(b)
 }
 
 func (b *bridge) rename(c *browser, requested string) {
@@ -298,14 +296,13 @@ func (b *bridge) rename(c *browser, requested string) {
 		_ = c.send(map[string]string{"type": "name", "error": err.Error()})
 		return
 	}
-	b.mu.Lock()
-	name, text := b.useNameLocked(c, wanted)
-	b.mu.Unlock()
+	name, text := b.useName(c, wanted)
 	saved := wanted
 	if strings.TrimSpace(requested) == "" {
 		saved = ""
 	}
 	_ = c.send(map[string]string{"type": "name", "name": name, "saved": saved, "text": text})
+	b.hub.refreshOthers(b)
 }
 
 // switchChannel moves one browser to another channel. Empty means the default.
