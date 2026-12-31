@@ -208,27 +208,37 @@ var pushClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-// notify queues a notification, so that they arrive in order.
+// notify queues a notification about a call.
 func (b *bridge) notify(kind, from string) {
+	ttl := 24 * time.Hour
+	if kind != "missed" {
+		ttl = ringTime // pointless once the call is over
+	}
+	b.queue(map[string]any{"type": kind, "from": from, "missed": len(b.missedCalls())}, "call", ttl)
+}
+
+func (b *bridge) notifyBroadcast(m broadcast) {
+	b.queue(map[string]any{"type": "broadcast", "id": m.ID, "from": m.From, "text": m.Text}, "", time.Hour)
+}
+
+// queue keeps notifications in order. One with a topic replaces an earlier one that the
+// service has not delivered yet.
+func (b *bridge) queue(message map[string]any, topic string, ttl time.Duration) {
 	if b.subscription() == nil {
 		return
 	}
-	message, _ := json.Marshal(map[string]any{
-		"type": kind, "from": from, "time": time.Now().UnixMilli(), "missed": len(b.missedCalls()),
-	})
-	ttl := 24 * 60 * 60
-	if kind != "missed" {
-		ttl = int(ringTime.Seconds()) // pointless once the call is over
-	}
+	message["time"] = time.Now().UnixMilli()
+	body, _ := json.Marshal(message)
 	select {
-	case b.pushes <- pushMessage{message, ttl}:
+	case b.pushes <- pushMessage{body, topic, ttl}:
 	default:
 	}
 }
 
 type pushMessage struct {
-	body []byte
-	ttl  int
+	body  []byte
+	topic string
+	ttl   time.Duration
 }
 
 func (b *bridge) sendPushes(ctx context.Context) {
@@ -249,7 +259,7 @@ func (b *bridge) push(ctx context.Context, m pushMessage) {
 	}
 	// Errors can contain the subscription's address, which is a secret, so they are not logged in full.
 	resp, err := webpush.SendNotificationWithContext(ctx, m.body, s, &webpush.Options{
-		HTTPClient: b.hub.pushClient, TTL: m.ttl, Urgency: webpush.UrgencyHigh, Topic: "call",
+		HTTPClient: b.hub.pushClient, TTL: int(m.ttl.Seconds()), Urgency: webpush.UrgencyHigh, Topic: m.topic,
 		// Services require a contact. This one is a placeholder that identifies nobody.
 		Subscriber:     "https://example.com",
 		VAPIDPublicKey: b.hub.vapidPublic, VAPIDPrivateKey: b.hub.vapidPrivate,

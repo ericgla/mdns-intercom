@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"slices"
@@ -78,17 +79,67 @@ func (b *bridge) incomingAnnouncement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.mu.Lock()
-	owner := b.client
+	reachable := b.client != nil || b.subscription() != nil
 	b.mu.Unlock()
-	if owner != nil && !b.hub.firstUse(strconv.Itoa(b.port)+" "+fields[2], now, time.Unix(sent, 0).Add(announceSkew+time.Second)) {
-		http.Error(w, "Repeated announcement or busy", http.StatusForbidden)
-		return
-	}
-	if owner == nil || owner.send(map[string]any{"type":"announcement", "from":name, "text":msg, "voice":audio}) != nil {
+	if !reachable {
 		http.Error(w, "Browser unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if !b.hub.firstUse(strconv.Itoa(b.port)+" "+fields[2], now, time.Unix(sent, 0).Add(announceSkew+time.Second)) {
+		http.Error(w, "Repeated announcement or busy", http.StatusForbidden)
+		return
+	}
+	b.receive(broadcast{ID: rand.Uint32() | 1, From: name, Text: msg, Voice: audio, Time: now})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// maxWaiting broadcasts are kept for a browser, in memory only.
+const maxWaiting = 8
+
+type broadcast struct {
+	Type  string    `json:"type"`
+	ID    uint32    `json:"id"`
+	From  string    `json:"from"`
+	Text  string    `json:"text"`
+	Voice []byte    `json:"voice"`
+	Time  time.Time `json:"time"`
+}
+
+// receive keeps a broadcast until the page confirms it, because a phone's connection can
+// be dead without the server knowing. A browser that is not in view is also notified.
+func (b *bridge) receive(m broadcast) {
+	m.Type = "announcement"
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.waiting = append(b.waiting, m)
+	b.waiting = b.waiting[max(0, len(b.waiting)-maxWaiting):]
+	b.deliverLocked(m)
+	if b.client == nil || b.client.hidden {
+		b.notifyBroadcast(m)
+	}
+}
+
+// deliverLocked sends broadcasts in the background, because recordings can take a while on
+// a slow network. During a call they wait, so that they do not hold up its audio.
+func (b *bridge) deliverLocked(messages ...broadcast) {
+	c := b.client
+	if c == nil || b.call != nil || len(messages) == 0 {
+		return
+	}
+	go func() {
+		for _, m := range messages {
+			if c.send(m) != nil {
+				return
+			}
+		}
+	}()
+}
+
+// confirm forgets a broadcast that has reached the page.
+func (b *bridge) confirm(id uint32) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.waiting = slices.DeleteFunc(b.waiting, func(m broadcast) bool { return m.ID == id })
 }
 
 // firstUse records an announcement so that a copy of it is refused, even after the browser reconnects.
@@ -150,7 +201,7 @@ func (b *bridge) sendAnnouncement(ctx context.Context, target peer, channel, phr
 
 func randBytes() []byte {
 	var nonce [12]byte
-	_, _ = rand.Read(nonce[:])
+	_, _ = crand.Read(nonce[:])
 	return nonce[:]
 }
 

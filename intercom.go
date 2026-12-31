@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -132,6 +133,7 @@ func (b *bridge) finishLocked(c *call, detail string) {
 	if c.phase == "incoming" && !c.handled {
 		b.missedLocked(c.peer, c.pushed)
 	}
+	b.deliverLocked(slices.Clone(b.waiting)...)
 }
 
 func (b *bridge) commandCall(owner *browser, command string, id uint32, body []byte) {

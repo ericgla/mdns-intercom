@@ -282,13 +282,14 @@ func (b *bridge) replaceClient(page string) (bool, error) {
 func (b *bridge) attach(c *browser, name string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	_ = c.send(map[string]any{"type": "ready", "name": name, "push_key": b.hub.vapidPublic, "push": b.subscription() != nil})
+	_ = c.send(map[string]any{"type": "ready", "name": name, "push_key": b.hub.vapidPublic, "push": b.subscription() != nil, "files": pageFiles()})
 	b.client = c
 	b.setPresent(true)
 	b.sendMissedLocked()
 	if b.call != nil {
 		b.statusLocked(b.call.phase, b.call.peer, "")
 	}
+	b.deliverLocked(slices.Clone(b.waiting)...)
 }
 
 // detach handles a browser that disconnected. With notifications on, it stays on the

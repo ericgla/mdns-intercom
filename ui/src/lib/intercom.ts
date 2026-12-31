@@ -69,6 +69,7 @@ export function useIntercom() {
 let socket: WebSocket | undefined
 let denied = false
 let callID = 0
+let newVersion = '' // set when the server has a newer page
 let pushKey = ''
 let stayConnected = false // reconnect after losing the connection
 let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -225,7 +226,7 @@ export function toggleMute() {
 }
 
 function callChanged(message: {phase: Phase; id: number; peer: string; detail?: string}) {
-  if (message.phase === 'active' || (message.phase === 'idle' && state.phase === 'incoming')) void clearNotifications()
+  if (message.phase === 'active' || (message.phase === 'idle' && state.phase === 'incoming')) void clearNotifications('call')
   callID = message.id
   set({phase: message.phase, callPeer: message.peer})
   clearInterval(ringTimer)
@@ -259,9 +260,13 @@ export function removeAnnouncement(id: number) {
   set({announcements: state.announcements.filter(entry => entry.id !== id)})
 }
 
-function addAnnouncement(message: {from?: string; text?: string; voice?: string}) {
+const receivedIDs = new Set<number>()
+function addAnnouncement(message: {id: number; from?: string; text?: string; voice?: string; time: string}) {
+  send({action: 'received', id: message.id})
+  if (receivedIDs.has(message.id)) return // sent again after a lost connection
+  receivedIDs.add(message.id)
   const audio = message.voice ? Uint8Array.from(atob(message.voice), char => char.charCodeAt(0)).buffer : undefined
-  const entry = {id: ++announcementID, from: message.from || 'Another device', text: message.text ?? '', received: new Date(), audio}
+  const entry = {id: ++announcementID, from: message.from || 'Another device', text: message.text ?? '', received: new Date(message.time), audio}
   set({announcements: [entry, ...state.announcements].slice(0, 8)})
   if (audio && canPlay() && !play(audio)) {
     // Turn sound back on if the browser allows it. Otherwise this plays at the next click.
@@ -289,8 +294,12 @@ export async function replay(audio: ArrayBuffer) {
 export function linkFor(code: string) {
   return location.origin + '/#' + new URLSearchParams({code})
 }
+// The access code in such a link, or nothing if it is another kind of text.
+export function linkCode(link: string) {
+  return URL.canParse(link) ? new URLSearchParams(new URL(link).hash.slice(1)).get('code') ?? '' : ''
+}
 function takeLinkCode() {
-  const code = new URLSearchParams(location.hash.slice(1)).get('code') ?? ''
+  const code = linkCode(location.href)
   if (code) history.replaceState(null, '', location.pathname + location.search)
   return code
 }
@@ -331,8 +340,11 @@ export function connect(code: string) {
         retries = 0
         clearTimeout(connectTimer)
         pushKey = message.push_key ?? ''
+        newVersion = (message.files ?? []).some((file: string) => !document.querySelector(`[src="${file}"], [href="${file}"]`))
+          ? message.files.join() : ''
         set({connected: true, connecting: false, reconnecting: false, notice: '', scanning: true, deviceName: message.name, channel: load(savedChannel), pushOn: Boolean(message.push)})
         if (message.push) void renewPush()
+        if (!document.hidden) void clearNotifications('broadcast')
         void navigator.serviceWorker?.ready.then(worker => worker.active?.postMessage('save'))
         if (!audioReady) set({audioBlocked: true, notice: audioPrompt})
         // Offer the default name for editing once per browser.
@@ -424,7 +436,7 @@ function connectionLost() {
     retryTimer = setTimeout(reconnect, Math.min(15000, 1000 * 2 ** retries++))
   } else if (!denied) {
     set({notice: !wasConnected ? 'Could not connect to the bridge.'
-      : pushOn ? 'Disconnected. Calls to this device still arrive as notifications.'
+      : pushOn ? 'Disconnected. Calls and broadcasts to this device still arrive as notifications.'
       : 'Disconnected. Connect again to receive calls.'})
   }
 }
@@ -497,7 +509,7 @@ export async function setPush(on: boolean) {
 // Without an ID, all missed calls are removed.
 export function dismissMissed(id = 0) {
   send({action: 'dismiss', id})
-  void clearNotifications()
+  void clearNotifications('call')
 }
 
 export function refresh() {
@@ -571,6 +583,18 @@ export function broadcast() {
   send({action: 'announce', peer: state.sendTo, text: state.message, voice: btoa(pieces.join(''))})
 }
 
+// Reloads an outdated page, once per version, when that loses nothing.
+function loadNewVersion() {
+  if (!state.connected) return
+  if (sessionStorage.getItem('intercom-reloaded') === newVersion || state.announcements.length) {
+    if (!state.notice) set({notice: 'A new version is available. Refresh the page to use it.'})
+    return
+  }
+  if (!canPlay() || mic || state.clipFrames || state.saving || state.message || state.menuOpen) return
+  sessionStorage.setItem('intercom-reloaded', newVersion)
+  location.reload()
+}
+
 export function start() {
   onAudioState(audioChanged)
   window.addEventListener('pagehide', () => {
@@ -581,11 +605,13 @@ export function start() {
     send({action: 'hidden', hidden: document.hidden})
     if (document.hidden) return
     if (state.connected && state.phase === 'idle') void unlockAudio()
+    void clearNotifications('broadcast')
     checkConnection()
   })
   window.addEventListener('online', checkConnection)
   window.addEventListener('pageshow', event => { if (event.persisted) checkConnection() })
   setInterval(() => {
+    if (newVersion) loadNewVersion()
     // The server is heard from every 12 seconds, and all the time during a call.
     if (state.connected && Date.now() - lastHeard > (state.phase === 'active' ? 4000 : 30000)) checkConnection()
   }, 2000)
@@ -603,7 +629,7 @@ export function start() {
     const code = takeLinkCode()
     if (code && !socket) connect(code)
   })
-  const linkCode = takeLinkCode()
-  if (linkCode) connect(linkCode)
+  const offered = takeLinkCode()
+  if (offered) connect(offered)
   else if (state.code) connect(state.code)
 }

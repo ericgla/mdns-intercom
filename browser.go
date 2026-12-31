@@ -49,11 +49,15 @@ type browserCommand struct {
 }
 
 func (c *browser) send(message any) error {
+	data, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	_ = c.socket.SetWriteDeadline(time.Now().Add(time.Second))
-	err := c.socket.WriteJSON(message)
-	if err != nil {
+	// Recordings are large, and a cellular network can be slow.
+	_ = c.socket.SetWriteDeadline(time.Now().Add(time.Second + time.Duration(len(data)/40000)*time.Second))
+	if err = c.socket.WriteMessage(websocket.TextMessage, data); err != nil {
 		c.socket.Close()
 	}
 	return err
@@ -201,7 +205,7 @@ func (h *hub) connectBrowser(w http.ResponseWriter, r *http.Request) {
 			case <-ticker.C:
 				// Pages cannot see WebSocket pings, so this tells them the connection works.
 				_ = c.send(map[string]string{"type": "alive"})
-				if err := s.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
+				if err := s.WriteControl(websocket.PingMessage, nil, time.Now().Add(25*time.Second)); err != nil {
 					s.Close()
 					return
 				}
@@ -245,6 +249,8 @@ func (h *hub) connectBrowser(w http.ResponseWriter, r *http.Request) {
 			b.mu.Unlock()
 		case "push":
 			b.subscribe(c, cmd.Push, cmd.Test)
+		case "received":
+			b.confirm(cmd.ID)
 		case "dismiss":
 			b.dismiss(cmd.ID)
 		case "announce": 

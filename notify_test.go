@@ -146,6 +146,61 @@ func TestCallsReachAwayBrowser(t *testing.T) {
 	desk.lists("Phone", false)
 }
 
+func TestBroadcastsReachAwayBrowser(t *testing.T) {
+	h, url := testHub(t, config{AccessCode: testCode, Channel: "home"})
+	if err := h.loadPush(""); err != nil {
+		t.Fatal(err)
+	}
+	status := http.StatusCreated
+	got, subscription := testPush(t, h, &status)
+	desk := open(t, url, "one", "Desk", testCode)
+	phone := open(t, url, "two", "Phone", testCode)
+	phone.do(map[string]any{"action": "push", "push": subscription})
+	phone.until("push on", func(m map[string]any) bool { return m["type"] == "push" && m["on"] == true })
+	desk.lists("Phone", true)
+	announce := func(text string, voice []byte) {
+		t.Helper()
+		desk.do(map[string]any{"action": "announce", "peer": "Phone", "text": text, "voice": voice})
+		desk.until("delivery", func(m map[string]any) bool { return m["text"] == "Delivered to Phone." })
+	}
+	heard := func(text string) map[string]any {
+		t.Helper()
+		return phone.until("broadcast "+text, func(m map[string]any) bool { return m["type"] == "announcement" && m["text"] == text })
+	}
+	announce("in view", nil)
+	phone.do(map[string]any{"action": "received", "id": heard("in view")["id"]})
+	phone.do(map[string]any{"action": "hidden", "hidden": true})
+	time.Sleep(100 * time.Millisecond)
+	if len(got) != 0 {
+		t.Error("notified about a broadcast that was in view")
+	}
+	announce("in the background", nil)
+	if r := waitPush(t, got); r.ttl != "3600" {
+		t.Errorf("notification lives %s s", r.ttl)
+	}
+	heard("in the background") // never confirmed, as if the phone had gone to sleep
+	phone.Close()
+	time.Sleep(200 * time.Millisecond)
+	announce("closed", make([]byte, maxVoice))
+	waitPush(t, got)
+
+	phone = open(t, url, "two", "Phone", testCode)
+	phone.do(map[string]any{"action": "received", "id": heard("in the background")["id"]})
+	m := heard("closed")
+	if m["from"] != "Desk" || len(m["voice"].(string)) < maxVoice {
+		t.Error("the recording did not arrive")
+	}
+	phone.do(map[string]any{"action": "received", "id": m["id"]})
+	time.Sleep(100 * time.Millisecond)
+	for _, b := range h.all() {
+		b.mu.Lock()
+		if len(b.waiting) != 0 {
+			t.Errorf("%d broadcasts still waiting", len(b.waiting))
+		}
+		b.mu.Unlock()
+	}
+}
+
 func TestMissedWithoutNotifications(t *testing.T) {
 	_, url := testHub(t, config{AccessCode: testCode})
 	desk := open(t, url, "one", "Desk", testCode)

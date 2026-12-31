@@ -1,4 +1,4 @@
-// Call notifications through the browser's push service.
+// Notifications through the browser's push service.
 export type PushSupport = 'yes' | 'install' | 'no'
 
 export function pushSupport(): PushSupport {
@@ -49,10 +49,10 @@ export async function turnOffPush() {
   await (await registration?.pushManager?.getSubscription())?.unsubscribe()
 }
 
-export async function clearNotifications() {
+export async function clearNotifications(kind: 'call' | 'broadcast') {
   try {
     const registration = await navigator.serviceWorker?.getRegistration()
-    for (const shown of await registration?.getNotifications({tag: 'call'}) ?? []) shown.close()
+    for (const shown of await registration?.getNotifications() ?? []) if (shown.tag.startsWith(kind)) shown.close()
   } catch { /* nothing to clear */ }
 }
 

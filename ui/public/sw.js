@@ -1,4 +1,4 @@
-// Shows calls as notifications while the page is closed or in the background, and keeps a
+// Shows calls and broadcasts as notifications while the page is closed or in the background, and keeps a
 // copy of the page so that it opens, and reconnects by itself, away from home.
 const copy = 'page-1';
 self.addEventListener('install', () => self.skipWaiting());
@@ -53,12 +53,13 @@ self.addEventListener('push', event => {
   const [title, body] = {
     call: [from + ' is calling', 'Tap to open the intercom and answer.'],
     missed: ['Missed call from ' + from, 'Tap to see missed calls.'],
-    test: ['Call notifications are on', 'Calls to this device will look like this.'],
+    broadcast: ['Broadcast from ' + from, message.text || 'Tap to listen to the recording.'],
+    test: ['Notifications are on', 'Calls and broadcasts to this device will look like this.'],
   }[message.type] || ['mDNS Intercom', 'Tap to open the intercom.'];
   event.waitUntil(Promise.all([
     // The shared tag lets a missed call replace the notification of the call.
     self.registration.showNotification(title, {
-      body, tag: 'call', renotify: true, icon: '/icon-192.png', timestamp: message.time,
+      body, tag: message.type === 'broadcast' ? 'broadcast-' + message.id : 'call', renotify: true, icon: '/icon-192.png', timestamp: message.time,
       requireInteraction: message.type === 'call',
       ...(message.type === 'call' && {vibrate: [400, 200, 400, 200, 400, 200, 400]}),
     }),

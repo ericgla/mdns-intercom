@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,13 @@ const browserRecord = "app=mdns-intercom"
 
 //go:embed web/*
 var assets embed.FS
+
+// pageFiles names the files of the current page, so that a page from an older version can
+// tell that it is out of date. The names change with their contents.
+var pageFiles = sync.OnceValue(func() []string {
+	page, _ := assets.ReadFile("web/index.html")
+	return regexp.MustCompile(`/assets/index-[^"]+\.(?:js|css)`).FindAllString(string(page), -1)
+})
 
 type peer struct {
 	Name         string `json:"name"`
@@ -80,6 +88,7 @@ type bridge struct {
 	channel    string   // empty for the default
 	call       *call
 	callID     uint32
+	waiting    []broadcast // not yet confirmed by the page, oldest first
 	publishing bool
 }
 
@@ -216,7 +225,7 @@ func run(cfg config, pushPath string) error {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.Header().Set("Permissions-Policy", "microphone=(self)")
+			w.Header().Set("Permissions-Policy", "microphone=(self), camera=(self)")
 			w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 			webMux.ServeHTTP(w, r)
 		}),

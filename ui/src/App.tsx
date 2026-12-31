@@ -16,6 +16,7 @@ import {ToggleGroup, ToggleGroupItem} from '@/components/ui/toggle-group'
 import * as intercom from '@/lib/intercom'
 import {useIntercom} from '@/lib/intercom'
 import {pushSupport} from '@/lib/push'
+import {scan} from '@/lib/scan'
 
 type Theme = 'system' | 'light' | 'dark'
 declare global {
@@ -73,8 +74,40 @@ function Header() {
   )
 }
 
+function Scanner({onClose}: {onClose(): void}) {
+  const video = useRef<HTMLVideoElement>(null)
+  const [message, setMessage] = useState('')
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const stop = new AbortController()
+    scan(video.current!, stop.signal, () => setMessage('That is not an intercom QR code.')).then(
+      code => { onClose(); intercom.connect(code) },
+      error => {
+        if (stop.signal.aborted) return
+        setFailed(true)
+        setMessage(error.message)
+      },
+    )
+    return () => stop.abort()
+  }, [])
+  return (
+    <div className="grid gap-3">
+      <p className="text-muted-foreground">
+        On a computer that is signed in, open the menu and select <strong>Show QR code</strong>. Then point your camera at it.
+      </p>
+      <video
+        ref={video} muted playsInline aria-label="Camera"
+        className={'aspect-square w-full rounded-lg bg-black object-cover' + (failed ? ' hidden' : '')}
+      />
+      <p role="status" className="text-destructive empty:hidden">{message}</p>
+      <Button variant="outline" className="justify-self-start" onClick={onClose}><X /> Cancel</Button>
+    </div>
+  )
+}
+
 function Login() {
   const {code, connecting} = useIntercom()
+  const [scanning, setScanning] = useState(false)
   return (
     <Card className="w-full max-w-md">
       <CardHeader>
@@ -82,14 +115,21 @@ function Login() {
         <CardDescription>This browser remembers the code after you connect.</CardDescription>
       </CardHeader>
       <CardContent>
-        <form className="grid gap-3" onSubmit={event => { event.preventDefault(); intercom.connect(code) }}>
+        {scanning ? <Scanner onClose={() => setScanning(false)} /> : <form className="grid gap-3" onSubmit={event => { event.preventDefault(); intercom.connect(code) }}>
           <Label htmlFor="code">Access code</Label>
           <Input
             id="code" type="password" required autoComplete="current-password"
             value={code} onChange={event => intercom.setCode(event.target.value)}
           />
-          <Button className="justify-self-start" disabled={connecting}>Connect</Button>
-        </form>
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={connecting}>Connect</Button>
+            {navigator.mediaDevices && (
+              <Button type="button" variant="outline" className="hidden pointer-coarse:inline-flex" disabled={connecting} onClick={() => setScanning(true)}>
+                <QrCode /> Scan QR code
+              </Button>
+            )}
+          </div>
+        </form>}
       </CardContent>
     </Card>
   )
@@ -152,7 +192,7 @@ function PhoneLink() {
       <p className="text-muted-foreground">
         {local
           ? 'Open this page at its network address to get a QR code. Your phone cannot reach ' + location.hostname + '.'
-          : 'Scan a QR code to sign in on your phone. This browser stays connected.'}
+          : 'Scan this QR code with your phone to sign in without typing the access code.'}
       </p>
       {!local && (
         <Button variant="outline" className="justify-self-start" aria-expanded={shown} onClick={() => setShown(!shown)}>
@@ -174,17 +214,17 @@ function PhoneLink() {
   )
 }
 
-function CallNotifications() {
+function NotificationSettings() {
   const {pushOn, savingPush, pushError} = useIntercom()
   const support = pushSupport()
   return (
     <div className="grid gap-2">
-      <p className="font-medium">Call notifications</p>
+      <p className="font-medium">Notifications</p>
       <p className="text-muted-foreground">
         {support === 'install' ? 'To get notifications, choose Share, then Add to Home Screen, and open the intercom from there.'
           : support === 'no' ? 'This browser does not support notifications.'
-          : pushOn ? 'On. Calls reach this device when the page is closed or your screen is locked.'
-          : 'Get notified of calls when the page is closed or your screen is locked.'}
+          : pushOn ? 'On. Calls and broadcasts reach this device when the page is closed or your screen is locked.'
+          : 'Get notified of calls and broadcasts when the page is closed or your screen is locked.'}
       </p>
       {support === 'yes' && (
         <Button variant="outline" className="justify-self-start" disabled={savingPush} onClick={() => void intercom.setPush(!pushOn)}>
@@ -260,7 +300,7 @@ function Menu() {
                 </form>
               </>
             )}
-            {connected && <CallNotifications />}
+            {connected && <NotificationSettings />}
             <div className="grid gap-2">
               <p className="font-medium">Theme</p>
               <ThemePicker />

@@ -54,8 +54,8 @@ It must match exactly on every device, including capitals and hyphens. It is sep
 
 - The first time a browser signs in, it suggests a device name based on the type of device, such as `iPhone` or `Linux PC`. Browsers do not reveal the device's own name. Open the menu at the top right to change it. Devices show the name in their device list, on calls and on broadcasts. The browser remembers it and applies it each time it connects. Devices can take a couple of minutes to list a new name.
 - If another device already uses a name, the bridge adds a number, such as `iPhone 2`. It checks whenever a browser connects, renames itself, switches channels or refreshes the device list. Devices do not advertise their channel, so the check covers every device on the network.
-- To sign in on a phone, open the menu on a larger screen, select **Show QR code** and scan it. You can also open `https://your-host/#code=ACCESS_CODE`. The code follows a `#`, so browsers do not send it to the server, and the page removes it from the address bar. Other browsers stay connected. Treat them like the access code itself.
-- To install it on a phone, open the site in the browser, then choose **Share** and **Add to Home Screen** on an iPhone, or **Install app** in the Chrome menu on Android. On an iPhone, enter the access code once more inside the installed app.
+- To sign in on a phone, open the menu on a larger screen, select **Show QR code** and scan it with the phone's camera, or with **Scan QR code** on the page's sign-in screen. You can also open `https://your-host/#code=ACCESS_CODE`. The code follows a `#`, so browsers do not send it to the server, and the page removes it from the address bar. Other browsers stay connected. Treat them like the access code itself.
+- To install it on a phone, open the site in the browser, then choose **Share** and **Add to Home Screen** on an iPhone, or **Install app** in the Chrome menu on Android. On an iPhone, the installed app does not share the browser's sign-in, so use **Scan QR code** once more inside it.
 - The same menu sets the theme: your system setting, light or dark. Each browser remembers its own choice.
 - The list of online devices updates every 15 seconds. Browsers using this app are marked **(Browser)** and all others **(Device)**. Browsers that connect or disconnect show up within a few seconds. Another device that goes offline can stay listed for about 30 seconds.
 - Select **Call** next to a device. Answer on the device, speak in both directions, then end the call from either side. To call the browser, select the browser's name on the device and tap **Answer** in the browser.
@@ -63,15 +63,16 @@ It must match exactly on every device, including capitals and hyphens. It is sep
 - Broadcasts go to all devices unless you choose one under **Send to**. The choice returns to **All devices** after each delivery.
 - Broadcasts from other devices appear under **Received broadcasts** while you are connected. Each shows when it arrived, and the trash can removes it from the list. The latest eight are kept until you disconnect. Incoming voice plays right away unless you are on a call or recording. Browsers block sound until you click or tap the page once after opening it, so a recording that arrives before that plays at your first click. **Play** replays an available clip.
 - Up to 10 browsers can be connected at once. Each is a separate device with its own name, channel and calls, and they can call each other. Opening the page in a second tab moves the intercom to that tab. Select the device name at the top of the page to disconnect.
+- After the bridge is updated, open pages reload by themselves once they are idle.
 
-## Calls while the page is closed
+## Notifications while the page is closed
 
-Without notifications, a browser is only online while its page is connected. To get calls when the page is closed or the phone is locked, open the menu and turn on **Call notifications**. On an iPhone or iPad (iOS 16.4 or newer), add the page to the Home Screen first and open it from there.
+Without notifications, a browser is only online while its page is connected. To get calls and broadcasts when the page is closed or the phone is locked, open the menu and turn on **Notifications**. On an iPhone or iPad (iOS 16.4 or newer), add the page to the Home Screen first and open it from there.
 
 - The browser then stays in the device lists, marked **(Browser, away)**. Tap the notification to open the page, then select **Answer**. Calls ring for 55 seconds.
 - Unanswered calls appear under **Missed calls**, and as a notification if the page was not in view. The list stays until you clear it.
-- Broadcasts still need a connected page.
-- Notifications go through the browser maker's service, such as Apple's, Google's or Mozilla's, so the bridge needs outgoing internet access. Their contents, including the caller's name, are encrypted for your browser. The calls themselves never leave your network or VPN.
+- Broadcasts show their sender and text. Open the page to hear a recording. The bridge keeps the latest eight in memory until the page receives them, so restarting the bridge loses them.
+- Notifications go through the browser maker's service, such as Apple's, Google's or Mozilla's, so the bridge needs outgoing internet access. Their contents, including names and messages, are encrypted for your browser. The calls themselves never leave your network or VPN.
 - The bridge keeps its notification keys, subscriptions and missed calls in `push.json` next to `config.json`. Treat that file as a secret. A browser that has not connected for 60 days is removed.
 
 ## Away from home
