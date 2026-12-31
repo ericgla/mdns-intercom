@@ -55,6 +55,9 @@ func (h *hub) addDiscovered(found map[string]peer, entry *zeroconf.ServiceEntry)
 		if name, ok := strings.CutPrefix(field, "name="); ok {
 			p.Name = name
 		}
+		if field == browserRecord {
+			p.Browser = true
+		}
 	}
 	if !validName(p.Name) || p.Port < 1 || p.Port > 65535 {
 		return

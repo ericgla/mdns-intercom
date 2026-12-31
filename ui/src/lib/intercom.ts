@@ -5,7 +5,7 @@ import {
   capture, clearCallAudio, enableAudio, onAudioState, playAnnouncement, playCall, ring, stopAnnouncement, stopRing, type Mic,
 } from '@/lib/audio'
 
-export type Peer = {name: string; ip: string; port: number; announce_only?: boolean}
+export type Peer = {name: string; ip: string; port: number; announce_only?: boolean; browser?: boolean}
 export type Phase = 'idle' | 'incoming' | 'dialing' | 'ringing' | 'active'
 export type Announcement = {id: number; from: string; text: string; received: Date; audio?: ArrayBuffer}
 

@@ -1,9 +1,25 @@
 package main
 
 import (
+	"net"
 	"slices"
 	"testing"
+
+	"github.com/libp2p/zeroconf/v2"
 )
+
+func TestDeviceType(t *testing.T) {
+	h := newHub(config{})
+	found := map[string]peer{}
+	for name, text := range map[string][]string{"Kitchen": {"name=Kitchen"}, "Phone": {"name=Phone", browserRecord}} {
+		entry := &zeroconf.ServiceEntry{ServiceRecord: zeroconf.ServiceRecord{Instance: name}}
+		entry.Port, entry.Text, entry.AddrIPv4 = 8181, text, []net.IP{net.IPv4(192, 0, 2, 1)}
+		h.addDiscovered(found, entry)
+	}
+	if len(found) != 2 || found["kitchen"].Browser || !found["phone"].Browser {
+		t.Errorf("found %v", found)
+	}
+}
 
 func TestMergePeers(t *testing.T) {
 	kitchen := peer{Name: "Kitchen", IP: "192.0.2.1", Port: 8181}

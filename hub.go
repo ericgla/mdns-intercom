@@ -57,7 +57,7 @@ func (h *hub) advertiseMDNS(name string, port int) (func(), error) {
 	hash := sha256.Sum256([]byte(h.config.Name + "@" + h.config.LANIP))
 	server, err := zeroconf.RegisterProxy(name, service, domain, port,
 		fmt.Sprintf("mdns-intercom-%x-%d", hash[:6], port), []string{h.config.LANIP},
-		[]string{"name=" + name}, nil)
+		[]string{"name=" + name, browserRecord}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func (h *hub) othersLocked(except *bridge) []peer {
 	var others []peer
 	for b := range h.bridges {
 		if b != except && b.name != "" { // still joining
-			others = append(others, peer{Name: b.name, IP: h.config.LANIP, Port: b.port})
+			others = append(others, peer{Name: b.name, IP: h.config.LANIP, Port: b.port, Browser: true})
 		}
 	}
 	return others

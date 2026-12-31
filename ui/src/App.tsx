@@ -255,7 +255,9 @@ function RoomsCard() {
         <ul className="divide-y">
           {peers.map(peer => (
             <li key={peer.name} className="flex min-h-12 items-center justify-between gap-3 py-2">
-              <span className="min-w-0 wrap-anywhere text-name">{peer.name}</span>
+              <span className="min-w-0 wrap-anywhere text-name">
+                {peer.name} <span className="text-xs whitespace-nowrap text-muted-foreground">({peer.browser ? 'Browser' : 'Device'})</span>
+              </span>
               {!peer.announce_only && (
                 <Button disabled={busy} aria-label={'Call ' + peer.name} onClick={() => intercom.startCall(peer.name)}>
                   <Phone /> Call

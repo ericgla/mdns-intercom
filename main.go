@@ -23,6 +23,9 @@ import (
 const service = "_techo5._tcp"
 const domain = "local."
 
+// browserRecord marks a browser in its mDNS record. Other devices ignore it.
+const browserRecord = "app=mdns-intercom"
+
 //go:embed web/*
 var assets embed.FS
 
@@ -31,6 +34,7 @@ type peer struct {
 	IP           string `json:"ip"`
 	Port         int    `json:"port"`
 	AnnounceOnly bool   `json:"announce_only,omitempty"`
+	Browser      bool   `json:"browser,omitempty"` // uses this app
 }
 
 func (p peer) address() string {
