@@ -15,6 +15,7 @@ const savedCode = 'intercom-access-code'
 const savedName = 'intercom-device-name'
 const savedChannel = 'intercom-channel'
 const savedBrowser = 'intercom-browser-id'
+const pushWanted = 'intercom-notifications' // set while the user wants them
 const nameOffered = 'intercom-name-offered'
 const audioPrompt = 'Click anywhere to turn on sound for calls and broadcasts.'
 
@@ -45,10 +46,11 @@ const offline = {
   announcements: [] as Announcement[],
   missed: [] as MissedCall[],
   pushOn: false,
+  pushLost: false, // turned off by something other than the user
   savingPush: false,
   pushError: '',
 }
-let state = {...offline, notice: '', code: load(savedCode), message: '', audioBlocked: false, menuOpen: false}
+let state = {...offline, newest: 0, notice: '', code: load(savedCode), message: '', audioBlocked: false, menuOpen: false}
 export type State = typeof state
 
 const listeners = new Set<() => void>()
@@ -270,6 +272,11 @@ export function removeAnnouncement(id: number) {
   set({announcements: state.announcements.filter(entry => entry.id !== id)})
 }
 
+// Hides the newest broadcast from the top of the page. It stays in the list.
+export function dismissNewest() {
+  set({newest: 0})
+}
+
 const receivedIDs = new Set<number>()
 function addAnnouncement(message: {id: number; from?: string; text?: string; voice?: string; time: string}) {
   send({action: 'received', id: message.id})
@@ -277,7 +284,7 @@ function addAnnouncement(message: {id: number; from?: string; text?: string; voi
   receivedIDs.add(message.id)
   const audio = message.voice ? Uint8Array.from(atob(message.voice), char => char.charCodeAt(0)).buffer : undefined
   const entry = {id: ++announcementID, from: message.from || 'Another device', text: message.text ?? '', received: new Date(message.time), audio}
-  set({announcements: [entry, ...state.announcements].slice(0, 8)})
+  set({newest: entry.id, announcements: [entry, ...state.announcements].slice(0, 8)})
   if (audio && canPlay() && !play(audio)) {
     // Turn sound back on if the browser allows it. Otherwise this plays at the next click.
     unheard = audio
@@ -353,7 +360,8 @@ export function connect(code: string) {
         newVersion = (message.files ?? []).some((file: string) => !document.querySelector(`[src="${file}"], [href="${file}"]`))
           ? message.files.join() : ''
         set({connected: true, connecting: false, reconnecting: false, notice: '', scanning: true, deviceName: message.name, channel: load(savedChannel), pushOn: Boolean(message.push)})
-        if (message.push) void renewPush()
+        if (message.push) save(pushWanted, 'yes')
+        if (load(pushWanted)) void renewPush()
         if (!document.hidden) void clearNotifications('broadcast')
         void navigator.serviceWorker?.ready.then(worker => worker.active?.postMessage('save'))
         if (!audioReady) set({audioBlocked: true, notice: audioPrompt})
@@ -403,7 +411,8 @@ export function connect(code: string) {
         showBadge(message.calls.length)
         break
       case 'push':
-        set({pushOn: message.on, savingPush: false, pushError: message.error ?? ''})
+        if (message.on) save(pushWanted, 'yes')
+        set({pushOn: message.on, pushLost: !message.on && Boolean(load(pushWanted)), savingPush: false, pushError: message.error ?? ''})
         break
       case 'peers':
         set({scanning: false, peers: message.peers})
@@ -500,7 +509,9 @@ async function renewPush() {
     const push = await currentPush(pushKey)
     if (push) send({action: 'push', push})
     else send({action: 'push'}) // permission was withdrawn
-  } catch { /* the old subscription may still work */ }
+  } catch {
+    if (!state.pushOn) set({pushLost: true}) // otherwise the old subscription may still work
+  }
 }
 
 export async function setPush(on: boolean) {
@@ -508,6 +519,8 @@ export async function setPush(on: boolean) {
   try {
     if (on) send({action: 'push', push: await turnOnPush(pushKey), test: true})
     else {
+      save(pushWanted, '')
+      set({pushLost: false})
       send({action: 'push'})
       await turnOffPush()
     }

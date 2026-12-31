@@ -199,6 +199,9 @@ func (b *bridge) subscribe(c *browser, s *webpush.Subscription, test bool) {
 		_ = c.send(map[string]any{"type": "push", "on": false, "error": "This browser's notification service is not supported."})
 		return
 	}
+	if was := b.subscription() != nil; was != (s != nil) {
+		log.Printf("Notifications for %s are now %s.", b.currentName(), map[bool]string{true: "on", false: "off"}[!was])
+	}
 	b.remember(func(r *record) { r.Push = s })
 	_ = c.send(map[string]any{"type": "push", "on": s != nil})
 	if s != nil && test {

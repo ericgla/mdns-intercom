@@ -103,6 +103,7 @@ export function clearCallAudio() {
 export function stopAnnouncement() {
   announcementSource?.stop();
   announcementSource = undefined;
+  updateSilentMode();
 }
 
 export function playAnnouncement(bytes: ArrayBuffer) {
@@ -110,8 +111,11 @@ export function playAnnouncement(bytes: ArrayBuffer) {
   stopAnnouncement();
   const source = sourceFor(context, bytes);
   announcementSource = source;
+  updateSilentMode();
   source.onended = () => {
-    if (announcementSource === source) announcementSource = undefined;
+    if (announcementSource !== source) return;
+    announcementSource = undefined;
+    updateSilentMode();
   };
   source.start();
   return true;
@@ -120,20 +124,21 @@ export function playAnnouncement(bytes: ArrayBuffer) {
 let ringing: GainNode | undefined;
 
 // iPhones mute web pages in silent mode unless they play media. Media also pauses other apps,
-// so this is only for the time that a call rings.
-function ignoreSilentMode(on: boolean) {
+// so this is only while a call rings or a broadcast plays.
+function updateSilentMode() {
   const session = (navigator as {audioSession?: {type: string}}).audioSession;
-  if (session) session.type = on ? 'playback' : 'auto';
+  const type = ringing || announcementSource ? 'playback' : 'auto';
+  if (session && session.type !== type) session.type = type;
 }
 
 // Three bursts of a two-pitch warble. The pitches sit where small phone speakers are loudest.
 export function ring() {
   if (context?.state !== 'running') return;
   ringing?.disconnect();
-  ignoreSilentMode(true);
   const output = context.createGain();
   output.connect(context.destination);
   ringing = output;
+  updateSilentMode();
   for (const offset of [0, .5, 1]) {
     const start = context.currentTime + .02 + offset;
     const end = start + .4;
@@ -163,5 +168,5 @@ export function stopRing() {
   if (!ringing) return;
   ringing.disconnect();
   ringing = undefined;
-  ignoreSilentMode(false);
+  updateSilentMode();
 }

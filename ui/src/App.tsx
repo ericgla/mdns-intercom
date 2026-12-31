@@ -447,6 +447,45 @@ function BroadcastCard() {
 
 const receivedFormat = new Intl.DateTimeFormat(undefined, {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})
 
+function PushLostCard() {
+  const {pushLost, savingPush, pushError} = useIntercom()
+  if (!pushLost) return null
+  return (
+    <Card className="ring-2 ring-destructive/60" role="region" aria-labelledby="push-lost-title">
+      <CardHeader>
+        <CardTitle><h2 id="push-lost-title">Notifications stopped working</h2></CardTitle>
+        <p className="text-muted-foreground">Calls and broadcasts can't reach this device while the app is closed.</p>
+        <p role="status" className="text-destructive empty:hidden">{pushError}</p>
+      </CardHeader>
+      <CardContent className="flex flex-wrap gap-2">
+        <Button disabled={savingPush} onClick={() => void intercom.setPush(true)}><Bell /> Turn on</Button>
+        <Button variant="outline" disabled={savingPush} onClick={() => void intercom.setPush(false)}><BellOff /> Leave off</Button>
+      </CardContent>
+    </Card>
+  )
+}
+
+// The list is below the fold on a phone, so a new broadcast also appears at the top.
+function NewBroadcastCard() {
+  const {announcements, newest, audioBlocked} = useIntercom()
+  const entry = announcements.find(({id}) => id === newest)
+  if (!entry) return null
+  const {from, text, audio} = entry
+  return (
+    <Card className="ring-2 ring-name/60" role="region" aria-labelledby="new-broadcast-title">
+      <CardHeader>
+        <CardTitle className="wrap-anywhere"><h2 id="new-broadcast-title">Broadcast from {from}</h2></CardTitle>
+        {text && <p className="text-base whitespace-pre-wrap wrap-anywhere">{text}</p>}
+        {audio && audioBlocked && <p className="text-muted-foreground">Tap anywhere to hear it.</p>}
+      </CardHeader>
+      <CardContent className="flex flex-wrap gap-2">
+        {audio && <Button onClick={() => void intercom.replay(audio)}><Play /> Play again</Button>}
+        <Button variant="outline" onClick={intercom.dismissNewest}><X /> Dismiss</Button>
+      </CardContent>
+    </Card>
+  )
+}
+
 function AnnouncementsCard() {
   const {announcements, audioBlocked} = useIntercom()
   return (
@@ -504,6 +543,8 @@ export function App() {
       {connected ? (
         <>
           <CallCard />
+          <NewBroadcastCard />
+          <PushLostCard />
           <MissedCallsCard />
           <div className="grid items-start gap-4 md:grid-cols-2">
             <RoomsCard />
