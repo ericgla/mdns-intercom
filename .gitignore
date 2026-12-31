@@ -5,3 +5,4 @@
 /ui/node_modules/
 *.pem
 *.key
+__pycache__/

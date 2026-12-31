@@ -103,6 +103,8 @@ type broadcast struct {
 	Text  string    `json:"text"`
 	Voice []byte    `json:"voice"`
 	Time  time.Time `json:"time"`
+
+	notified bool
 }
 
 // receive keeps a broadcast until the page confirms it, because a phone's connection can
@@ -111,10 +113,11 @@ func (b *bridge) receive(m broadcast) {
 	m.Type = "announcement"
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	m.notified = b.client == nil || b.client.hidden
 	b.waiting = append(b.waiting, m)
 	b.waiting = b.waiting[max(0, len(b.waiting)-maxWaiting):]
 	b.deliverLocked(m)
-	if b.client == nil || b.client.hidden {
+	if m.notified {
 		b.notifyBroadcast(m)
 	}
 }

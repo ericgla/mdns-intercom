@@ -319,6 +319,38 @@ func TestBroadcastsReachAwayBrowser(t *testing.T) {
 	}
 }
 
+func TestBroadcastWhileClosing(t *testing.T) {
+	h, url := testHub(t, config{AccessCode: testCode, Channel: "home"})
+	if err := h.loadPush(""); err != nil {
+		t.Fatal(err)
+	}
+	status := http.StatusCreated
+	got, subscription := testPush(t, h, &status)
+	desk := open(t, url, "one", "Desk", testCode)
+	phone := open(t, url, "two", "Phone", testCode)
+	phone.do(map[string]any{"action": "push", "push": subscription})
+	phone.until("push on", func(m map[string]any) bool { return m["type"] == "push" && m["on"] == true })
+	desk.lists("Phone", true)
+	for _, text := range []string{"received", "too late"} {
+		desk.do(map[string]any{"action": "announce", "peer": "Phone", "text": text})
+		desk.until("delivery", func(m map[string]any) bool { return m["text"] == "Delivered to Phone." })
+		m := phone.until("broadcast", func(m map[string]any) bool { return m["type"] == "announcement" && m["text"] == text })
+		if text == "received" {
+			phone.do(map[string]any{"action": "received", "id": m["id"]})
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if len(got) != 0 {
+		t.Error("notified while the page was in view")
+	}
+	phone.Close()
+	waitPush(t, got)
+	time.Sleep(200 * time.Millisecond)
+	if len(got) != 0 {
+		t.Error("also notified about a broadcast that was received")
+	}
+}
+
 func TestMissedWithoutNotifications(t *testing.T) {
 	_, url := testHub(t, config{AccessCode: testCode})
 	desk := open(t, url, "one", "Desk", testCode)

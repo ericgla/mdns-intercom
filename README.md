@@ -75,6 +75,22 @@ Without notifications, a browser is only online while its page is connected. To 
 - Notifications go through the browser maker's service, such as Apple's, Google's or Mozilla's, so the bridge needs outgoing internet access. Their contents, including names and messages, are encrypted for your browser. The calls themselves never leave your network or VPN.
 - The bridge keeps its notification keys, subscriptions and missed calls in `push.json` next to `config.json`. Treat that file as a secret. A browser that has not connected for 30 days is removed.
 
+## Broadcasts from an AI agent
+
+The skill in [`skills/intercom-broadcast`](skills/intercom-broadcast/SKILL.md) teaches an agent such as Claude Code to broadcast to one device or all of them, as generated speech, text or both. For example, ask it to "tell the kitchen that dinner is ready", or to announce when a long task finishes. It sends straight to the devices, so the agent does not need the access code.
+
+1. Clone this repository on the computer that runs the agent, on the same network as your devices.
+2. Link the skill into the agent's skills folder. For Claude Code, run this from the repository:
+
+   ```sh
+   mkdir -p ~/.claude/skills
+   ln -s "$PWD/skills/intercom-broadcast" ~/.claude/skills/
+   ```
+
+3. Create its settings file and check it, as described in [`SETUP.md`](skills/intercom-broadcast/SETUP.md). Speech needs a text-to-speech service. Without one, the skill sends text only.
+
+The link keeps the skill up to date when you pull. The settings file holds or points to your channel, so keep it private.
+
 ## Away from home
 
 The page reconnects by itself after it loses the bridge, for example when a phone moves between Wi-Fi and a cellular network. Once a browser has connected, the page also opens without the bridge and waits for it. A call in progress ends when the connection is lost.

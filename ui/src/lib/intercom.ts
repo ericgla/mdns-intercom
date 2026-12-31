@@ -277,6 +277,7 @@ export function dismissNewest() {
   set({newest: 0})
 }
 
+let shownAt = 0 // when the page last came into view
 const receivedIDs = new Set<number>()
 function addAnnouncement(message: {id: number; from?: string; text?: string; voice?: string; time: string}) {
   send({action: 'received', id: message.id})
@@ -284,6 +285,8 @@ function addAnnouncement(message: {id: number; from?: string; text?: string; voi
   receivedIDs.add(message.id)
   const audio = message.voice ? Uint8Array.from(atob(message.voice), char => char.charCodeAt(0)).buffer : undefined
   const entry = {id: ++announcementID, from: message.from || 'Another device', text: message.text ?? '', received: new Date(message.time), audio}
+  // iPhones may show the page without saying that a notification was tapped.
+  if (document.hidden || Date.now() - shownAt < 5000) set({menuOpen: false})
   set({newest: entry.id, announcements: [entry, ...state.announcements].slice(0, 8)})
   if (audio && canPlay() && !play(audio)) {
     // Turn sound back on if the browser allows it. Otherwise this plays at the next click.
@@ -627,6 +630,7 @@ export function start() {
   document.addEventListener('visibilitychange', () => {
     send({action: 'hidden', hidden: document.hidden})
     if (document.hidden) return
+    shownAt = Date.now()
     if (state.connected) void unlockAudio()
     void clearNotifications('broadcast')
     checkConnection()
@@ -640,7 +644,9 @@ export function start() {
   }, 2000)
   navigator.serviceWorker?.register('/sw.js').catch(() => {}) // lets the page open away from home
   navigator.serviceWorker?.addEventListener('message', event => {
-    if (event.data === 'opened') checkConnection()
+    if (event.data !== 'opened') return
+    set({menuOpen: false}) // it would cover what the notification is about
+    checkConnection()
   })
   // Browsers keep audio suspended until the page is used, so an automatic login needs one click to ring.
   // iPhones may not report a tap on an empty area as a click.

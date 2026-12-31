@@ -316,6 +316,13 @@ func (b *bridge) detach(c *browser) {
 	if b.call != nil && !b.call.pushed {
 		b.ringAwayLocked(b.call)
 	}
+	// The page may have closed before it received these.
+	for i := range b.waiting {
+		if m := &b.waiting[i]; !m.notified {
+			m.notified = true
+			b.notifyBroadcast(*m)
+		}
+	}
 	go b.hub.refreshOthers(b)
 }
 
