@@ -4,7 +4,7 @@ Make and answer calls between devices around your home from a desktop or mobile 
 
 It uses the same call protocol as [TECHO5](https://github.com/HuskerMinion/techo5) devices, so it can call them and they can call it.
 
-![The intercom page, with online devices to call, a broadcast panel and received broadcasts](docs/screenshot.png)
+![The intercom page, with a new broadcast from the kitchen, online devices to call, a broadcast panel and received broadcasts](docs/screenshot.png)
 
 ## Run it on your home network
 
