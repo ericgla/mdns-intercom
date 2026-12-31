@@ -2,7 +2,7 @@
 import {useSyncExternalStore} from 'react'
 
 import {
-  capture, clearCallAudio, enableAudio, playAnnouncement, playCall, ring, stopAnnouncement, stopRing, type Mic,
+  capture, clearCallAudio, enableAudio, onAudioState, playAnnouncement, playCall, ring, stopAnnouncement, stopRing, type Mic,
 } from '@/lib/audio'
 
 export type Peer = {name: string; ip: string; port: number; announce_only?: boolean}
@@ -14,7 +14,7 @@ const savedName = 'intercom-device-name'
 const savedChannel = 'intercom-channel'
 const savedBrowser = 'intercom-browser-id'
 const nameOffered = 'intercom-name-offered'
-const audioPrompt = 'Click anywhere to turn on sound for incoming calls.'
+const audioPrompt = 'Click anywhere to turn on sound for calls and broadcasts.'
 
 const offline = {
   connected: false,
@@ -69,6 +69,7 @@ let recorded: ArrayBuffer[] = []
 let audioReady = false
 let announcementID = 0
 let lastPlayed: ArrayBuffer | undefined
+let unheard: ArrayBuffer | undefined // arrived while sound was off
 
 // Storage throws when the browser blocks site data; login still works without it.
 function load(key: string) {
@@ -120,11 +121,24 @@ function errorText(error: unknown) {
 export async function unlockAudio() {
   try {
     await enableAudio()
-    audioReady = true
-    set({audioBlocked: false, notice: state.notice === audioPrompt ? '' : state.notice})
+    audioChanged(true)
   } catch {
-    set({audioBlocked: true})
+    audioChanged(false)
   }
+}
+
+function audioChanged(running: boolean) {
+  audioReady = running
+  if (!running) {
+    set({audioBlocked: state.connected})
+    return
+  }
+  set({audioBlocked: false, notice: state.notice === audioPrompt ? '' : state.notice})
+  if (unheard && canPlay()) play(unheard)
+}
+
+function canPlay() {
+  return state.phase === 'idle' && !state.recording && !state.startingMic
 }
 
 function send(payload: object) {
@@ -217,13 +231,16 @@ function callChanged(message: {phase: Phase; id: number; peer: string; detail?: 
 }
 
 function play(audio: ArrayBuffer) {
+  if (!playAnnouncement(audio)) return false
   lastPlayed = audio
-  return playAnnouncement(audio)
+  unheard = undefined
+  return true
 }
 
 export function removeAnnouncement(id: number) {
   const removed = state.announcements.find(entry => entry.id === id)
   if (removed?.audio && removed.audio === lastPlayed) stopAnnouncement()
+  if (removed?.audio === unheard) unheard = undefined
   set({announcements: state.announcements.filter(entry => entry.id !== id)})
 }
 
@@ -231,8 +248,11 @@ function addAnnouncement(message: {from?: string; text?: string; voice?: string}
   const audio = message.voice ? Uint8Array.from(atob(message.voice), char => char.charCodeAt(0)).buffer : undefined
   const entry = {id: ++announcementID, from: message.from || 'Another device', text: message.text ?? '', received: new Date(), audio}
   set({announcements: [entry, ...state.announcements].slice(0, 8)})
-  if (audio && state.phase === 'idle' && !state.recording && !state.startingMic && !play(audio)) {
+  if (audio && canPlay() && !play(audio)) {
+    // Turn sound back on if the browser allows it. Otherwise this plays at the next click.
+    unheard = audio
     set({audioBlocked: true})
+    void unlockAudio()
   }
 }
 
@@ -351,6 +371,7 @@ export function connect(code: string) {
     const wasConnected = state.connected
     socket = undefined
     recorded = []
+    unheard = undefined
     clearInterval(ringTimer)
     stopRing()
     releaseMic()
@@ -439,6 +460,7 @@ export function broadcast() {
 }
 
 export function start() {
+  onAudioState(audioChanged)
   window.addEventListener('pagehide', () => {
     releaseMic()
     socket?.close()

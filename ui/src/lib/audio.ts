@@ -6,8 +6,19 @@ let announcementSource: AudioBufferSourceNode | undefined;
 
 export type Mic = {stop(): void};
 
+let stateChanged = (_running: boolean) => {};
+
+// Phones turn sound off again when the screen locks or another app takes over.
+export function onAudioState(callback: (running: boolean) => void) {
+  stateChanged = callback;
+}
+
 export async function enableAudio() {
-  context ??= new AudioContext({latencyHint:'interactive'});
+  if (!context) {
+    const created = new AudioContext({latencyHint:'interactive'});
+    created.onstatechange = () => stateChanged(created.state === 'running');
+    context = created;
+  }
   if (context.state !== 'running') await context.resume();
   return context;
 }
