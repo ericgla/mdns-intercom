@@ -8,7 +8,7 @@ It uses the same call protocol as [TECHO5](https://github.com/HuskerMinion/techo
 
 ## Run it on your home network
 
-1. Pick an always-on host on the same LAN as the Echos. Install Go 1.26 or newer and Node.js 22 or newer on the host, or use the included `docker-compose.yml`, which builds everything in Docker.
+1. Pick a host that is always on. The host and all of your devices must be on the same local network, with mDNS (multicast DNS) allowed between them. Guest networks, separate VLANs and Wi-Fi client isolation often block it. Install Go 1.26 or newer and Node.js 22 or newer on the host, or use the included `docker-compose.yml`, which builds everything in Docker.
 2. Copy `config.example.json` to `config.json`. Set `name` to a device name to use when the type of device is unknown, and `lan_ip` to the host's LAN IPv4 address. Set `channel` to the house word your devices already share, if they have one. Leave `channel` and `access_code` empty to have random ones created on the first start. See [Channels](#channels). Update the Echos to a firmware version that sends signed announcements.
 3. Configure browser HTTPS. For direct HTTPS, point `tls_cert` and `tls_key` at a certificate and key for the host name or address you will open on your phone. The phone must trust that certificate. If you already have an HTTPS reverse proxy, clear both TLS fields, set `web_listen` to `127.0.0.1:8443`, and proxy the site and its `/socket` WebSocket to that address with the public `Host` header preserved. Keep the service on your private network. Browser microphone capture requires a secure context. [MDN microphone permission requirements](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
 4. From this folder, build and start the bridge.
