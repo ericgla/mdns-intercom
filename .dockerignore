@@ -2,6 +2,7 @@
 config.json
 web
 design
+docs
 ui/node_modules
 docker-compose.override.yml
 *.pem

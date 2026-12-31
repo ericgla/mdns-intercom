@@ -4,6 +4,8 @@ Make and answer calls between devices around your home from a desktop or mobile 
 
 It uses the same call protocol as [TECHO5](https://github.com/HuskerMinion/techo5) devices, so it can call them and they can call it.
 
+![The intercom page, with online devices to call, a broadcast panel and received broadcasts](docs/screenshot.png)
+
 ## Run it on your home network
 
 1. Pick an always-on host on the same LAN as the Echos. Install Go 1.26 or newer and Node.js 22 or newer on the host, or use the included `docker-compose.yml`, which builds everything in Docker.
