@@ -56,7 +56,7 @@ func TestBrowserChannel(t *testing.T) {
 		}
 	}
 	b.mu.Lock()
-	b.call = &call{browser: b.client, phase: "active", cancel: func() {}}
+	b.call = &call{phase: "active", cancel: func() {}}
 	b.mu.Unlock()
 	_ = s.WriteJSON(map[string]string{"action": "channel", "channel": "20"})
 	if m := expect("channel"); m["error"] == nil || b.currentChannel() != "19" {

@@ -4,9 +4,11 @@ import {useSyncExternalStore} from 'react'
 import {
   capture, clearCallAudio, enableAudio, onAudioState, playAnnouncement, playCall, ring, stopAnnouncement, stopRing, type Mic,
 } from '@/lib/audio'
+import {clearNotifications, currentPush, showBadge, turnOffPush, turnOnPush} from '@/lib/push'
 
-export type Peer = {name: string; ip: string; port: number; announce_only?: boolean; browser?: boolean}
+export type Peer = {name: string; ip: string; port: number; announce_only?: boolean; browser?: boolean; away?: boolean}
 export type Phase = 'idle' | 'incoming' | 'dialing' | 'ringing' | 'active'
+export type MissedCall = {id: number; from: string; time: string}
 export type Announcement = {id: number; from: string; text: string; received: Date; audio?: ArrayBuffer}
 
 const savedCode = 'intercom-access-code'
@@ -19,6 +21,7 @@ const audioPrompt = 'Click anywhere to turn on sound for calls and broadcasts.'
 const offline = {
   connected: false,
   connecting: false,
+  reconnecting: false, // lost the connection and trying again by itself
   deviceName: '',
   savingName: false,
   nameError: '',
@@ -40,6 +43,10 @@ const offline = {
   broadcastStatus: '',
   sendTo: '', // empty for all devices
   announcements: [] as Announcement[],
+  missed: [] as MissedCall[],
+  pushOn: false,
+  savingPush: false,
+  pushError: '',
 }
 let state = {...offline, notice: '', code: load(savedCode), message: '', audioBlocked: false, menuOpen: false}
 export type State = typeof state
@@ -62,6 +69,13 @@ export function useIntercom() {
 let socket: WebSocket | undefined
 let denied = false
 let callID = 0
+let pushKey = ''
+let stayConnected = false // reconnect after losing the connection
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+let retries = 0
+let connectTimer: ReturnType<typeof setTimeout> | undefined
+let lastHeard = 0
+const pageID = crypto.randomUUID?.() ?? '' // missing on insecure pages, which cannot connect
 let ringTimer: ReturnType<typeof setInterval> | undefined
 let mic: Mic | undefined
 let micVersion = 0
@@ -211,6 +225,7 @@ export function toggleMute() {
 }
 
 function callChanged(message: {phase: Phase; id: number; peer: string; detail?: string}) {
+  if (message.phase === 'active' || (message.phase === 'idle' && state.phase === 'incoming')) void clearNotifications()
   callID = message.id
   set({phase: message.phase, callPeer: message.peer})
   clearInterval(ringTimer)
@@ -282,23 +297,28 @@ function takeLinkCode() {
 
 export function connect(code: string) {
   if (socket) return
+  clearTimeout(retryTimer)
   if (!window.isSecureContext) {
     set({notice: 'Open the intercom over HTTPS to enable the microphone.'})
     return
   }
   void unlockAudio()
   denied = false
-  set({notice: '', code, connecting: true})
+  // A code that worked before is worth retrying until it is refused.
+  stayConnected ||= code === load(savedCode)
+  set({notice: state.reconnecting ? state.notice : '', code, connecting: true})
   const url = new URL('/socket', location.href)
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const current = new WebSocket(url)
   socket = current
   current.binaryType = 'arraybuffer'
+  connectTimer = setTimeout(dropConnection, 10000) // without the VPN or home network, attempts can hang for minutes
   current.onopen = async () => {
-    current.send(JSON.stringify({action: 'hello', code, name: load(savedName), channel: load(savedChannel), device: await device, browser: browserID()}))
+    current.send(JSON.stringify({action: 'hello', code, name: load(savedName), channel: load(savedChannel), device: await device, browser: browserID(), hidden: document.hidden, page: pageID}))
   }
   current.onmessage = ({data}) => {
     if (current !== socket) return
+    lastHeard = Date.now()
     if (data instanceof ArrayBuffer) {
       if (state.phase === 'active') playCall(data)
       return
@@ -307,7 +327,13 @@ export function connect(code: string) {
     switch (message.type) {
       case 'ready':
         save(savedCode, code)
-        set({connected: true, connecting: false, scanning: true, deviceName: message.name, channel: load(savedChannel)})
+        stayConnected = true
+        retries = 0
+        clearTimeout(connectTimer)
+        pushKey = message.push_key ?? ''
+        set({connected: true, connecting: false, reconnecting: false, notice: '', scanning: true, deviceName: message.name, channel: load(savedChannel), pushOn: Boolean(message.push)})
+        if (message.push) void renewPush()
+        void navigator.serviceWorker?.ready.then(worker => worker.active?.postMessage('save'))
         if (!audioReady) set({audioBlocked: true, notice: audioPrompt})
         // Offer the default name for editing once per browser.
         if (!load(savedName) && !load(nameOffered)) {
@@ -316,7 +342,9 @@ export function connect(code: string) {
         }
         break
       case 'denied':
+        clearTimeout(connectTimer)
         denied = true
+        if (!message.retry) stayConnected = false
         set({notice: message.text})
         if (message.text === 'Access code did not match.') {
           if (code === load(savedCode)) save(savedCode, '')
@@ -348,6 +376,13 @@ export function connect(code: string) {
       case 'call':
         callChanged(message)
         break
+      case 'missed':
+        set({missed: message.calls})
+        showBadge(message.calls.length)
+        break
+      case 'push':
+        set({pushOn: message.on, savingPush: false, pushError: message.error ?? ''})
+        break
       case 'peers':
         set({scanning: false, peers: message.peers})
         break
@@ -368,24 +403,101 @@ export function connect(code: string) {
     }
   }
   current.onclose = () => {
-    const wasConnected = state.connected
-    socket = undefined
-    recorded = []
-    unheard = undefined
-    clearInterval(ringTimer)
-    stopRing()
-    releaseMic()
-    clearCallAudio()
-    stopAnnouncement()
-    set(offline)
-    if (!denied) {
-      set({notice: wasConnected ? 'Disconnected. Connect again to receive calls.' : 'Could not connect to the bridge.'})
-    }
+    if (current === socket) connectionLost()
   }
 }
 
+function connectionLost() {
+  const {connected: wasConnected, pushOn, announcements, missed} = state
+  socket = undefined
+  recorded = []
+  unheard = undefined
+  clearTimeout(connectTimer)
+  clearInterval(ringTimer)
+  stopRing()
+  releaseMic()
+  clearCallAudio()
+  stopAnnouncement()
+  set({...offline, ...(stayConnected && {reconnecting: true, announcements, missed})})
+  if (stayConnected) {
+    clearTimeout(retryTimer)
+    retryTimer = setTimeout(reconnect, Math.min(15000, 1000 * 2 ** retries++))
+  } else if (!denied) {
+    set({notice: !wasConnected ? 'Could not connect to the bridge.'
+      : pushOn ? 'Disconnected. Calls to this device still arrive as notifications.'
+      : 'Disconnected. Connect again to receive calls.'})
+  }
+}
+
+// Closing a dead connection can take minutes, so this does not wait for it.
+function dropConnection() {
+  const old = socket
+  if (!old) return
+  connectionLost()
+  old.close()
+}
+
+function reconnect() {
+  if (!socket && stayConnected && load(savedCode)) connect(load(savedCode))
+}
+
+export function retryNow() {
+  retries = 0
+  if (!state.connected) dropConnection()
+  clearTimeout(retryTimer)
+  reconnect()
+}
+
+// A phone may not notice that its connection died while the page was asleep or changed networks.
+function checkConnection() {
+  if (!stayConnected) return
+  if (!state.connected) {
+    retryNow()
+    return
+  }
+  const asked = Date.now()
+  const checked = socket
+  send({action: 'alive'})
+  setTimeout(() => {
+    if (checked === socket && lastHeard < asked) {
+      dropConnection()
+      retryNow()
+    }
+  }, 5000) // a VPN can need a moment to wake up
+}
+
 export function disconnect() {
-  socket?.close()
+  stayConnected = false
+  clearTimeout(retryTimer)
+  if (socket) dropConnection()
+  else set(offline)
+}
+
+async function renewPush() {
+  try {
+    const push = await currentPush(pushKey)
+    if (push) send({action: 'push', push})
+    else send({action: 'push'}) // permission was withdrawn
+  } catch { /* the old subscription may still work */ }
+}
+
+export async function setPush(on: boolean) {
+  set({savingPush: true, pushError: ''})
+  try {
+    if (on) send({action: 'push', push: await turnOnPush(pushKey), test: true})
+    else {
+      send({action: 'push'})
+      await turnOffPush()
+    }
+  } catch (error) {
+    set({savingPush: false, pushError: errorText(error)})
+  }
+}
+
+// Without an ID, all missed calls are removed.
+export function dismissMissed(id = 0) {
+  send({action: 'dismiss', id})
+  void clearNotifications()
 }
 
 export function refresh() {
@@ -466,7 +578,20 @@ export function start() {
     socket?.close()
   })
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.connected && state.phase === 'idle') void unlockAudio()
+    send({action: 'hidden', hidden: document.hidden})
+    if (document.hidden) return
+    if (state.connected && state.phase === 'idle') void unlockAudio()
+    checkConnection()
+  })
+  window.addEventListener('online', checkConnection)
+  window.addEventListener('pageshow', event => { if (event.persisted) checkConnection() })
+  setInterval(() => {
+    // The server is heard from every 12 seconds, and all the time during a call.
+    if (state.connected && Date.now() - lastHeard > (state.phase === 'active' ? 4000 : 30000)) checkConnection()
+  }, 2000)
+  navigator.serviceWorker?.register('/sw.js').catch(() => {}) // lets the page open away from home
+  navigator.serviceWorker?.addEventListener('message', event => {
+    if (event.data === 'opened') checkConnection()
   })
   // Browsers keep audio suspended until the page is used, so an automatic login needs one click to ring.
   for (const type of ['click', 'keydown']) {

@@ -53,33 +53,46 @@ func writeMessage(c net.Conn, kind byte, body []byte) error {
 	return err
 }
 
+// ringTime is how long a call rings. TECHO5 devices give up after 60 seconds.
+const ringTime = 55 * time.Second
+
 type call struct {
-	browser *browser
 	peer    string
 	phase   string
 	ctx     context.Context
 	cancel  context.CancelFunc
 	conn    net.Conn
 	timer   *time.Timer
+	handled bool // answered or declined here
+	pushed  bool // sent as a notification
 }
 
+// reserve starts a call. An outgoing one belongs to a connected browser. An incoming one
+// can also ring a browser that is away, as a notification.
 func (b *bridge) reserve(owner *browser, name, phase string, conn net.Conn) *call {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if owner == nil || b.client != owner || b.call != nil {
+	incoming := conn != nil
+	if b.ctx.Err() != nil || (!incoming && (owner == nil || b.client != owner)) {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(owner.ctx)
-	c := &call{browser: owner, peer: name, phase: phase, conn: conn, ctx: ctx, cancel: cancel}
+	if b.call != nil {
+		if incoming {
+			b.missedLocked(name, false)
+		}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(b.ctx)
+	c := &call{peer: name, phase: phase, conn: conn, ctx: ctx, cancel: cancel}
 	b.call = c
-	owner.callID++
-	if conn != nil {
+	b.callID++
+	if incoming {
 		if err := writeMessage(conn, 'R', nil); err != nil {
 			b.finishLocked(c, "")
 			return nil
 		}
 	}
-	c.timer = time.AfterFunc(35*time.Second, func() {
+	c.timer = time.AfterFunc(ringTime, func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.call == c && c.phase != "active" {
@@ -89,8 +102,18 @@ func (b *bridge) reserve(owner *browser, name, phase string, conn net.Conn) *cal
 			b.finishLocked(c, "No answer")
 		}
 	})
-	owner.status(phase, name, "")
+	b.statusLocked(phase, name, "")
+	if incoming && (b.client == nil || b.client.hidden) {
+		c.pushed = true
+		b.notify("call", name)
+	}
 	return c
+}
+
+func (b *bridge) statusLocked(phase, name, detail string) {
+	if b.client != nil {
+		_ = b.client.send(map[string]any{"type": "call", "phase": phase, "peer": name, "detail": detail, "id": b.callID})
+	}
 }
 
 func (b *bridge) finishLocked(c *call, detail string) {
@@ -105,19 +128,23 @@ func (b *bridge) finishLocked(c *call, detail string) {
 		c.conn.Close()
 	}
 	b.call = nil
-	c.browser.status("idle", "", detail)
+	b.statusLocked("idle", "", detail)
+	if c.phase == "incoming" && !c.handled {
+		b.missedLocked(c.peer, c.pushed)
+	}
 }
 
 func (b *bridge) commandCall(owner *browser, command string, id uint32, body []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c := b.call
-	if c == nil || c.browser != owner || owner.callID != id {
+	if c == nil || b.client != owner || b.callID != id {
 		return
 	}
 	switch command {
 	case "answer":
 		if c.phase == "incoming" {
+			c.handled = true
 			if err := writeMessage(c.conn, 'A', nil); err != nil {
 				b.finishLocked(c, "Call disconnected")
 				return
@@ -125,6 +152,7 @@ func (b *bridge) commandCall(owner *browser, command string, id uint32, body []b
 			b.activate(c)
 		}
 	case "hangup":
+		c.handled = true
 		if c.conn != nil {
 			kind := byte('X')
 			if c.phase == "incoming" {
@@ -146,7 +174,7 @@ func (b *bridge) commandCall(owner *browser, command string, id uint32, body []b
 func (b *bridge) activate(c *call) {
 	c.phase = "active"
 	c.timer.Stop()
-	c.browser.status(c.phase, c.peer, "")
+	b.statusLocked(c.phase, c.peer, "")
 }
 
 func (b *bridge) incomingCall(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +231,7 @@ func (b *bridge) incomingCall(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	owner := b.client
 	b.mu.Unlock()
-	if owner == nil {
+	if owner == nil && b.subscription() == nil {
 		_ = writeMessage(conn, 'N', nil)
 		return
 	}
@@ -286,7 +314,7 @@ func (b *bridge) readCall(c *call, conn net.Conn, outgoing bool) {
 		b.mu.Lock()
 		active := c.phase == "active"
 		b.mu.Unlock()
-		wait := 38 * time.Second
+		wait := ringTime + 3*time.Second
 		if active {
 			wait = 6 * time.Second
 		}
@@ -302,10 +330,12 @@ func (b *bridge) readCall(c *call, conn net.Conn, outgoing bool) {
 		}
 		switch {
 		case kind == 'S' && c.phase == "active" && len(body) == audioBytes:
-			c.browser.sendAudio(body)
+			if b.client != nil {
+				b.client.sendAudio(body)
+			}
 		case outgoing && kind == 'R' && c.phase == "dialing":
 			c.phase = "ringing"
-			c.browser.status(c.phase, c.peer, "")
+			b.statusLocked(c.phase, c.peer, "")
 		case outgoing && kind == 'A' && (c.phase == "dialing" || c.phase == "ringing"):
 			b.activate(c)
 		case outgoing && kind == 'B':

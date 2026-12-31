@@ -1,6 +1,8 @@
 let context: AudioContext | undefined;
 let moduleLoaded: Promise<void> | undefined;
 let callQueue = 0;
+const shortestDelay = .035;
+let callDelay = shortestDelay; // grows when audio arrives unevenly, as on a cellular network
 let callSources = new Set<AudioBufferSourceNode>();
 let announcementSource: AudioBufferSourceNode | undefined;
 
@@ -79,8 +81,11 @@ function sourceFor(context: AudioContext, bytes: ArrayBuffer) {
 export function playCall(bytes: ArrayBuffer) {
   if (context?.state !== 'running' || bytes.byteLength !== 640) return;
   const now = context.currentTime;
-  if (callQueue > now + .23) return;
-  if (callQueue < now) callQueue = now + .035;
+  if (callQueue > now + callDelay + .2) return;
+  if (callQueue < now) {
+    if (callQueue) callDelay = Math.min(.25, callDelay * 2);
+    callQueue = now + callDelay;
+  }
   const source = sourceFor(context, bytes);
   callSources.add(source);
   source.onended = () => callSources.delete(source);
@@ -92,6 +97,7 @@ export function clearCallAudio() {
   for (const source of callSources) source.stop();
   callSources = new Set();
   callQueue = 0;
+  callDelay = shortestDelay;
 }
 
 export function stopAnnouncement() {

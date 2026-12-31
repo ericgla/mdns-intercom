@@ -19,10 +19,10 @@ import (
 	"github.com/libp2p/zeroconf/v2"
 )
 
-// maxBrowsers can be connected at once. Each has its own LAN port, counting up from lan_port.
+// maxBrowsers can be on the network at once, connected or waiting for notifications. Each has its own LAN port, counting up from lan_port.
 const maxBrowsers = 10
 
-// hub gives every connected browser its own bridge, so each is a separate device on the network.
+// hub gives every browser its own bridge, so each is a separate device on the network.
 type hub struct {
 	config    config
 	advertise func(name string, port int) (stop func(), err error)
@@ -36,6 +36,13 @@ type hub struct {
 	rooms   []peer // other devices found by the last discovery
 	ports   [maxBrowsers]portUse
 	nonces  map[string]time.Time // announcements already received, by port
+	records map[string]*record   // by browser ID
+
+	saving                    sync.Mutex
+	pushPath                  string
+	vapidPrivate, vapidPublic string
+	pushClient                *http.Client
+	pushAllowed               func(endpoint string) bool
 }
 
 // portUse remembers who had a port. Devices keep a browser's address for a while, so
@@ -46,7 +53,8 @@ type portUse struct {
 }
 
 func newHub(cfg config) *hub {
-	h := &hub{config: cfg, bridges: make(map[*bridge]bool), nonces: make(map[string]time.Time)}
+	h := &hub{config: cfg, bridges: make(map[*bridge]bool), nonces: make(map[string]time.Time), records: make(map[string]*record)}
+	h.pushClient, h.pushAllowed = pushClient, allowedPush
 	h.advertise = h.advertiseMDNS
 	h.browse = h.browseMDNS
 	return h
@@ -82,7 +90,7 @@ func (h *hub) othersLocked(except *bridge) []peer {
 	var others []peer
 	for b := range h.bridges {
 		if b != except && b.name != "" { // still joining
-			others = append(others, peer{Name: b.name, IP: h.config.LANIP, Port: b.port, Browser: true})
+			others = append(others, peer{Name: b.name, IP: h.config.LANIP, Port: b.port, Browser: true, Away: !b.present})
 		}
 	}
 	return others
@@ -121,8 +129,14 @@ func (h *hub) left(p peer) bool {
 // refreshOthers updates the lists of the other browsers after one joined, left or was renamed.
 func (h *hub) refreshOthers(except *bridge) {
 	for _, b := range h.all() {
-		if b != except {
-			b.refresh(b.owner, true)
+		if b == except {
+			continue
+		}
+		b.mu.Lock()
+		c := b.client
+		b.mu.Unlock()
+		if c != nil {
+			b.refresh(c, true)
 		}
 	}
 }
@@ -165,63 +179,154 @@ func (h *hub) listen(id string) (net.Listener, int, error) {
 	return nil, 0, errFull
 }
 
-// join makes a browser a device on the network until leave is called.
-func (h *hub) join(c *browser) (*bridge, error) {
+func (h *hub) findLocked(id string) *bridge {
+	if id != "" {
+		for b := range h.bridges {
+			if b.id == id {
+				return b
+			}
+		}
+	}
+	return nil
+}
+
+// join finds the browser's bridge if it is still on the network, or opens one. A new one
+// is not advertised until serve is called.
+func (h *hub) join(id, page string) (b *bridge, fresh bool, err error) {
 	h.joining.Lock()
 	defer h.joining.Unlock()
-	if err := h.replace(c.id); err != nil {
-		return nil, err
+	h.mu.Lock()
+	b = h.findLocked(id)
+	h.mu.Unlock()
+	if b != nil {
+		kept, err := b.replaceClient(page)
+		if kept || err != nil {
+			return b, false, err
+		}
+		select {
+		case <-b.done:
+		case <-time.After(5 * time.Second):
+			return nil, false, errors.New("The earlier connection is still closing. Try again.")
+		}
 	}
-	listener, port, err := h.listen(c.id)
+	if b, err = h.open(id); errors.Is(err, errFull) && h.dropOldest() {
+		b, err = h.open(id)
+	}
+	return b, true, err
+}
+
+// open is called with joining held.
+func (h *hub) open(id string) (*bridge, error) {
+	listener, port, err := h.listen(id)
 	if err != nil {
 		return nil, err
 	}
 	b := &bridge{
-		hub: h, config: h.config, owner: c, client: c, port: port, listener: listener, done: make(chan struct{}),
-		renamed: make(chan struct{}, 1), handshakes: make(chan struct{}, 4),
+		hub: h, config: h.config, id: id, port: port, listener: listener, done: make(chan struct{}),
+		renamed: make(chan struct{}, 1), handshakes: make(chan struct{}, 4), pushes: make(chan pushMessage, 16),
 	}
+	b.ctx, b.leave = context.WithCancel(context.Background())
 	h.mu.Lock()
 	h.bridges[b] = true
-	h.ports[port-h.config.LANPort] = portUse{id: c.id}
+	h.ports[port-h.config.LANPort] = portUse{id: id}
 	h.mu.Unlock()
 	return b, nil
 }
 
-// replace closes an earlier connection from the same browser, such as another tab or
-// one that lost its network, unless it is on a call.
-func (h *hub) replace(id string) error {
-	if id == "" {
-		return nil
-	}
+// dropOldest makes room by taking the browser that has been away longest off the network.
+// It returns when it next connects.
+func (h *hub) dropOldest() bool {
 	h.mu.Lock()
-	var previous *bridge
+	var oldest *bridge
 	for b := range h.bridges {
-		if b.owner.id == id {
-			previous = b
+		if r := h.records[b.id]; !b.present && r != nil && (oldest == nil || r.Seen.Before(h.records[oldest.id].Seen)) {
+			oldest = b
 		}
 	}
 	h.mu.Unlock()
-	if previous == nil {
-		return nil
+	if oldest == nil {
+		return false
 	}
-	previous.mu.Lock()
-	busy := previous.call != nil
-	previous.mu.Unlock()
-	if busy {
-		return errors.New("This browser is on a call in another tab. Try again when it ends.")
+	oldest.mu.Lock()
+	oldest.finishLocked(oldest.call, "")
+	oldest.leave()
+	oldest.mu.Unlock()
+	<-oldest.done
+	return true
+}
+
+// replaceClient closes an earlier connection from the same browser, such as another tab or
+// one that lost its network, unless it is on a call. A call that is still ringing moves to
+// the new connection. If the same page returns, its old connection is dead and so is the call. It reports whether the bridge stays on the network.
+func (b *bridge) replaceClient(page string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ctx.Err() != nil {
+		return false, nil
 	}
-	_ = previous.owner.send(map[string]string{"type": "denied", "text": "The intercom moved to another tab in this browser."})
-	previous.owner.socket.Close()
-	select {
-	case <-previous.done:
-		return nil
-	case <-time.After(5 * time.Second):
-		return errors.New("The earlier connection is still closing. Try again.")
+	if b.client != nil {
+		if page != "" && page == b.client.page && b.call != nil && b.call.phase != "incoming" {
+			b.finishLocked(b.call, "Connection lost")
+		}
+		if b.call != nil && b.call.phase != "incoming" {
+			return true, errors.New("This browser is on a call in another tab. Try again when it ends.")
+		}
+		_ = b.client.send(map[string]string{"type": "denied", "text": "The intercom moved to another tab in this browser."})
+		b.client.socket.Close()
+		b.client = nil
+	}
+	return true, nil
+}
+
+// attach connects a browser to its bridge and passes on a call that is ringing.
+func (b *bridge) attach(c *browser, name string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_ = c.send(map[string]any{"type": "ready", "name": name, "push_key": b.hub.vapidPublic, "push": b.subscription() != nil})
+	b.client = c
+	b.setPresent(true)
+	b.sendMissedLocked()
+	if b.call != nil {
+		b.statusLocked(b.call.phase, b.call.peer, "")
 	}
 }
 
-// serve answers devices on the browser's port and advertises it until the browser leaves.
-func (b *bridge) serve(ctx context.Context) {
+// detach handles a browser that disconnected. With notifications on, it stays on the
+// network and a ringing call keeps ringing.
+func (b *bridge) detach(c *browser) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.client != c {
+		return // it reconnected already
+	}
+	stays := b.subscription() != nil
+	if b.call != nil && (!stays || b.call.phase != "incoming") {
+		b.finishLocked(b.call, "Browser disconnected")
+	}
+	b.client = nil
+	b.setPresent(false)
+	if !stays {
+		b.leave()
+		return
+	}
+	b.remember(func(*record) {})
+	if b.call != nil && !b.call.pushed {
+		b.call.pushed = true
+		b.notify("call", b.call.peer)
+	}
+	go b.hub.refreshOthers(b)
+}
+
+func (b *bridge) setPresent(present bool) {
+	b.hub.mu.Lock()
+	defer b.hub.mu.Unlock()
+	b.present = present
+}
+
+// serve answers devices on the browser's port and advertises it until the browser leaves the network.
+func (b *bridge) serve() {
+	ctx := b.ctx
+	go b.sendPushes(ctx)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /intercom", b.incomingCall)
 	mux.HandleFunc("POST /announce", b.incomingAnnouncement)
@@ -258,7 +363,7 @@ func (b *bridge) serve(ctx context.Context) {
 	delete(b.hub.bridges, b)
 	b.hub.ports[b.port-b.config.LANPort].released = time.Now()
 	b.hub.mu.Unlock()
-	log.Printf("%s disconnected.", b.currentName())
+	log.Printf("%s went offline.", b.currentName())
 	close(b.done)
 	b.hub.refreshOthers(b)
 }

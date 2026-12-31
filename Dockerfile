@@ -15,6 +15,8 @@ RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /mdns-i
 
 FROM scratch
 COPY --from=build /mdns-intercom /mdns-intercom
+# Notification services are reached over HTTPS.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 USER 99:100
 WORKDIR /config
 ENTRYPOINT ["/mdns-intercom", "-config", "/config/config.json"]

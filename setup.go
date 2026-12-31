@@ -80,7 +80,6 @@ func loadConfig(path string) (config, error) {
 	return cfg, nil
 }
 
-// saveConfig replaces the file in one step, so a failure cannot leave half a configuration.
 func saveConfig(path string, cfg config) error {
 	if cfg.Peers == nil {
 		cfg.Peers = []peer{}
@@ -92,12 +91,17 @@ func saveConfig(path string, cfg config) error {
 	if err := enc.Encode(cfg); err != nil {
 		return err
 	}
+	return writePrivate(path, out.Bytes())
+}
+
+// writePrivate replaces a file in one step, so a failure cannot leave half of it.
+func writePrivate(path string, data []byte) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".config-*") // readable by the owner only
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-	_, err = file.Write(out.Bytes())
+	_, err = file.Write(data)
 	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return err
 	}

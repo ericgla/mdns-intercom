@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ type peer struct {
 	Port         int    `json:"port"`
 	AnnounceOnly bool   `json:"announce_only,omitempty"`
 	Browser      bool   `json:"browser,omitempty"` // uses this app
+	Away         bool   `json:"away,omitempty"`    // a browser that gets calls as notifications
 }
 
 func (p peer) address() string {
@@ -57,17 +59,27 @@ type config struct {
 type bridge struct {
 	hub        *hub
 	config     config
-	owner      *browser
+	id         string // stays the same when the browser reconnects
 	port       int
 	listener   net.Listener
+	ctx        context.Context
+	leave      context.CancelFunc
 	done       chan struct{} // closed when the browser has left the network
 	renamed    chan struct{}
 	handshakes chan struct{}
-	name       string // device name in use, guarded by the hub mutex
+	pushes     chan pushMessage
+
+	// Guarded by the hub mutex.
+	name         string // device name in use
+	wanted       string // name before any number
+	savedChannel string // same as channel
+	present      bool   // whether client is set
 
 	mu         sync.Mutex
-	client     *browser // owner, or nil once it has disconnected
+	client     *browser // nil while the browser is away
+	channel    string   // empty for the default
 	call       *call
+	callID     uint32
 	publishing bool
 }
 
@@ -116,8 +128,8 @@ func channelName(channel string) (string, error) {
 func (b *bridge) currentChannel() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.client != nil && b.client.channel != "" {
-		return b.client.channel
+	if b.channel != "" {
+		return b.channel
 	}
 	return b.config.Channel
 }
@@ -176,7 +188,7 @@ func readConfig(path string) (config, error) {
 	return cfg, nil
 }
 
-func run(cfg config) error {
+func run(cfg config, pushPath string) error {
 	// Browsers get their ports as they connect, so check the address now.
 	probe, err := net.Listen("tcp4", net.JoinHostPort(cfg.LANIP, "0"))
 	if err != nil {
@@ -184,7 +196,10 @@ func run(cfg config) error {
 	}
 	probe.Close()
 	h := newHub(cfg)
-	go h.discover(context.Background(), nil) // names in use, for the first browser
+	if err := h.loadPush(pushPath); err != nil {
+		return fmt.Errorf("notifications: %w", err)
+	}
+	go h.restore(context.Background())
 	errs := make(chan error, 1)
 
 	// Go does not know this type, and minimal containers have no MIME database.
@@ -223,7 +238,7 @@ func main() {
 	flag.Parse()
 	cfg, err := readConfig(*path)
 	if err == nil {
-		err = run(cfg)
+		err = run(cfg, filepath.Join(filepath.Dir(*path), "push.json"))
 	}
 	if err != nil {
 		log.Fatal(err)

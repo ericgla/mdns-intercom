@@ -13,11 +13,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/gorilla/websocket"
 )
 
 type browser struct {
-	id          string // stays the same when this browser reconnects
 	socket      *websocket.Conn
 	ctx         context.Context
 	mu          sync.Mutex
@@ -27,9 +27,8 @@ type browser struct {
 	discovering atomic.Bool
 	waiting     atomic.Bool // the browser asked for a list and has no answer yet
 	device      string // device type, such as iPhone
-	wanted      string // name before any number, guarded by the hub mutex
-	channel     string // empty for the default, guarded by the bridge mutex
-	callID      uint32          // guarded by the bridge mutex
+	page        string // one loaded page, which reconnects with the same value
+	hidden      bool   // page is in the background, guarded by the bridge mutex
 }
 
 type browserCommand struct {
@@ -40,6 +39,10 @@ type browserCommand struct {
 	Device string `json:"device"`
 	Channel string `json:"channel"`
 	Browser string `json:"browser"`
+	Hidden bool `json:"hidden"`
+	Page string `json:"page"`
+	Push *webpush.Subscription `json:"push"`
+	Test bool `json:"test"`
 	ID     uint32 `json:"id"`
 	Text   string `json:"text"`
 	Voice  []byte `json:"voice"`
@@ -63,10 +66,6 @@ func (c *browser) sendAudio(body []byte) {
 	if err := c.socket.WriteMessage(websocket.BinaryMessage, body); err != nil {
 		c.socket.Close()
 	}
-}
-
-func (c *browser) status(phase, name, detail string) {
-	_ = c.send(map[string]any{"type": "call", "phase": phase, "peer": name, "detail": detail, "id": c.callID})
 }
 
 func (c *browser) notice(text string) {
@@ -148,7 +147,7 @@ func (h *hub) connectBrowser(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	c := &browser{socket: s, ctx: ctx, id: shortText(cmd.Browser, 64), peers: h.config.Peers, missed: make(map[string]int), device: cmd.Device}
+	c := &browser{socket: s, ctx: ctx, hidden: cmd.Hidden, page: shortText(cmd.Page, 64), peers: h.config.Peers, missed: make(map[string]int), device: cmd.Device}
 	want := sha256.Sum256([]byte(h.config.AccessCode))
 	got := sha256.Sum256([]byte(cmd.Code))
 	if cmd.Action != "hello" || subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
@@ -156,22 +155,26 @@ func (h *hub) connectBrowser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	b, err := h.join(c)
+	b, fresh, err := h.join(shortText(cmd.Browser, 64), c.page)
 	if err != nil {
-		_ = c.send(map[string]string{"type": "denied", "text": err.Error()})
+		_ = c.send(map[string]any{"type": "denied", "text": err.Error(), "retry": true})
 		return
 	}
-	var channelErr error
+	channel, channelErr := "", error(nil)
 	if cmd.Channel != "" {
-		c.channel, channelErr = channelName(cmd.Channel)
+		channel, channelErr = channelName(cmd.Channel)
 	}
+	b.setChannel(channel)
 	wanted, nameErr := b.wantedName(c, cmd.Name)
 	if nameErr != nil {
 		wanted, _ = b.wantedName(c, "")
 	}
-	name, nameText := b.useName(c, wanted)
-	go b.serve(ctx)
-	_ = c.send(map[string]string{"type": "ready", "name": name})
+	name, nameText := b.useName(wanted)
+	if fresh {
+		go b.serve()
+	}
+	b.attach(c, name)
+	defer b.detach(c)
 	if channelErr != nil {
 		c.notice("Your saved channel can't be used, so this device is on the default channel. " + channelErr.Error())
 	} else if nameErr != nil {
@@ -179,12 +182,6 @@ func (h *hub) connectBrowser(w http.ResponseWriter, r *http.Request) {
 	} else if nameText != "" {
 		c.notice(nameText)
 	}
-	defer func() {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		b.finishLocked(b.call, "Browser disconnected")
-		b.client = nil
-	}()
 
 	_ = s.SetReadDeadline(time.Now().Add(35*time.Second))
 	s.SetPongHandler(func(string) error {
@@ -202,6 +199,8 @@ func (h *hub) connectBrowser(w http.ResponseWriter, r *http.Request) {
 			case <-search.C:
 				b.refresh(c, true)
 			case <-ticker.C:
+				// Pages cannot see WebSocket pings, so this tells them the connection works.
+				_ = c.send(map[string]string{"type": "alive"})
 				if err := s.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
 					s.Close()
 					return
@@ -238,6 +237,16 @@ func (h *hub) connectBrowser(w http.ResponseWriter, r *http.Request) {
 			b.startCall(c, cmd.Peer)
 		case "answer", "hangup": 
 			b.commandCall(c, cmd.Action, cmd.ID, nil)
+		case "alive":
+			_ = c.send(map[string]string{"type": "alive"})
+		case "hidden":
+			b.mu.Lock()
+			c.hidden = cmd.Hidden
+			b.mu.Unlock()
+		case "push":
+			b.subscribe(c, cmd.Push, cmd.Test)
+		case "dismiss":
+			b.dismiss(cmd.ID)
 		case "announce": 
 			b.publish(c, cmd.Peer, cmd.Text, cmd.Voice)
 		}
@@ -258,15 +267,15 @@ func (b *bridge) wantedName(c *browser, requested string) (string, error) {
 
 // useName applies a wanted name, numbered if another device has it. The text tells
 // the user about a number.
-func (b *bridge) useName(c *browser, wanted string) (name, text string) {
+func (b *bridge) useName(wanted string) (name, text string) {
 	b.hub.mu.Lock()
 	defer b.hub.mu.Unlock()
-	return b.useNameLocked(c, wanted)
+	return b.useNameLocked(wanted)
 }
 
-func (b *bridge) useNameLocked(c *browser, wanted string) (name, text string) {
+func (b *bridge) useNameLocked(wanted string) (name, text string) {
 	name = uniqueName(wanted, b.hub.takenLocked(b))
-	c.wanted = wanted
+	b.wanted = wanted
 	if b.name != name {
 		b.name = name
 		b.readvertise()
@@ -284,7 +293,7 @@ func (b *bridge) checkName(c *browser) {
 		b.hub.mu.Unlock()
 		return
 	}
-	name, text := b.useNameLocked(c, c.wanted)
+	name, text := b.useNameLocked(b.wanted)
 	b.hub.mu.Unlock()
 	_ = c.send(map[string]string{"type": "renamed", "name": name, "text": text})
 	b.hub.refreshOthers(b)
@@ -296,13 +305,23 @@ func (b *bridge) rename(c *browser, requested string) {
 		_ = c.send(map[string]string{"type": "name", "error": err.Error()})
 		return
 	}
-	name, text := b.useName(c, wanted)
+	name, text := b.useName(wanted)
 	saved := wanted
 	if strings.TrimSpace(requested) == "" {
 		saved = ""
 	}
 	_ = c.send(map[string]string{"type": "name", "name": name, "saved": saved, "text": text})
+	b.remember(func(*record) {})
 	b.hub.refreshOthers(b)
+}
+
+func (b *bridge) setChannel(channel string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.channel = channel
+	b.hub.mu.Lock()
+	defer b.hub.mu.Unlock()
+	b.savedChannel = channel
 }
 
 // switchChannel moves one browser to another channel. Empty means the default.
@@ -321,9 +340,10 @@ func (b *bridge) switchChannel(c *browser, requested string) {
 		_ = c.send(map[string]string{"type": "channel", "error": "Finish the call before switching channels."})
 		return
 	}
-	c.channel = channel
 	b.mu.Unlock()
+	b.setChannel(channel)
 	_ = c.send(map[string]string{"type": "channel", "saved": channel})
+	b.remember(func(*record) {})
 	b.refresh(c, false) // also checks that the device name is still free
 }
 

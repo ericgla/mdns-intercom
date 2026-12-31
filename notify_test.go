@@ -1,0 +1,178 @@
+package main
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type pushRequest struct{ ttl, auth string }
+
+// testPush stands in for a browser maker's notification service.
+func testPush(t *testing.T, h *hub, status *int) (chan pushRequest, map[string]any) {
+	t.Helper()
+	got := make(chan pushRequest, 10)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- pushRequest{r.Header.Get("TTL"), r.Header.Get("Authorization")}
+		w.WriteHeader(*status)
+	}))
+	t.Cleanup(server.Close)
+	h.pushClient = server.Client()
+	h.pushAllowed = func(endpoint string) bool { return strings.HasPrefix(endpoint, server.URL) }
+	key, _ := ecdh.P256().GenerateKey(rand.Reader)
+	encode := base64.RawURLEncoding.EncodeToString
+	return got, map[string]any{"endpoint": server.URL + "/x", "keys": map[string]string{
+		"p256dh": encode(key.PublicKey().Bytes()), "auth": encode(make([]byte, 16)),
+	}}
+}
+
+func waitPush(t *testing.T, got chan pushRequest) pushRequest {
+	t.Helper()
+	select {
+	case r := <-got:
+		return r
+	case <-time.After(5 * time.Second):
+		t.Fatal("no notification was sent")
+		return pushRequest{}
+	}
+}
+
+func (b *testBrowser) missed(n int) []any {
+	b.t.Helper()
+	return b.until("missed calls", func(m map[string]any) bool { return m["type"] == "missed" && len(m["calls"].([]any)) == n })["calls"].([]any)
+}
+
+func TestCallsReachAwayBrowser(t *testing.T) {
+	h, url := testHub(t, config{AccessCode: testCode, Channel: "home"})
+	path := filepath.Join(t.TempDir(), "push.json")
+	if err := h.loadPush(path); err != nil {
+		t.Fatal(err)
+	}
+	status := http.StatusCreated
+	got, subscription := testPush(t, h, &status)
+	desk := open(t, url, "one", "Desk", testCode)
+	phone := open(t, url, "two", "Phone", testCode)
+	phone.do(map[string]any{"action": "push", "push": subscription, "test": true})
+	if r := waitPush(t, got); !strings.HasPrefix(r.auth, "vapid t=") {
+		t.Errorf("test notification: %+v", r)
+	}
+
+	// In view, a call needs no notification. In the background, it does.
+	desk.lists("Phone", true)
+	desk.do(map[string]any{"action": "dial", "peer": "Phone"})
+	id := phone.phase("incoming")
+	phone.do(map[string]any{"action": "hangup", "id": id})
+	desk.phase("idle")
+	if len(got) != 0 {
+		t.Error("notified about a call that was in view")
+	}
+	if calls := h.records["two"]; len(calls.Missed) != 0 {
+		t.Errorf("a declined call was missed: %+v", calls.Missed)
+	}
+
+	// Away: still on the network, and a call waits for the page to open.
+	phone.Close()
+	desk.until("Phone away", func(m map[string]any) bool {
+		if m["type"] == "peers" {
+			for _, p := range m["peers"].([]any) {
+				if p := p.(map[string]any); p["name"] == "Phone" && p["away"] == true {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	desk.do(map[string]any{"action": "dial", "peer": "Phone"})
+	desk.phase("ringing")
+	if r := waitPush(t, got); r.ttl != "55" {
+		t.Errorf("call notification lives %s s", r.ttl)
+	}
+	phone = open(t, url, "two", "Phone", testCode)
+	if phone.hello["name"] != "Phone" || phone.hello["push"] != true {
+		t.Errorf("came back as %v", phone.hello)
+	}
+	phone.do(map[string]any{"action": "answer", "id": phone.phase("incoming")})
+	desk.phase("active")
+	phone.do(map[string]any{"action": "hangup", "id": id + 1})
+	desk.phase("idle")
+
+	// Missed: a second notification, and a list that survives until it is dismissed.
+	phone.Close()
+	time.Sleep(200 * time.Millisecond)
+	desk.do(map[string]any{"action": "dial", "peer": "Phone"})
+	desk.phase("dialing")
+	deskID := desk.phase("ringing")
+	waitPush(t, got)
+	desk.do(map[string]any{"action": "hangup", "id": deskID})
+	waitPush(t, got)
+	phone = open(t, url, "two", "Phone", testCode)
+	call := phone.missed(1)[0].(map[string]any)
+	if call["from"] != "Desk" {
+		t.Errorf("missed call: %v", call)
+	}
+
+	// Everything is private on disk and survives a restart.
+	time.Sleep(200 * time.Millisecond)
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("push.json: %v, %v", info, err)
+	}
+	restarted, _ := testHub(t, config{AccessCode: testCode, Channel: "home"})
+	if err := restarted.loadPush(path); err != nil || restarted.vapidPublic != h.vapidPublic {
+		t.Fatalf("reload: %v", err)
+	}
+	restarted.restore(context.Background())
+	if b := onlyBridge(t, restarted); b.currentName() != "Phone" || b.subscription() == nil || len(b.missedCalls()) != 1 {
+		t.Error("the phone was not restored")
+	}
+
+	phone.do(map[string]any{"action": "dismiss", "id": call["id"]})
+	phone.missed(0)
+
+	// The service says the subscription ended, so the phone leaves the network.
+	phone.Close()
+	time.Sleep(200 * time.Millisecond)
+	status = http.StatusGone
+	desk.do(map[string]any{"action": "dial", "peer": "Phone"})
+	waitPush(t, got)
+	desk.phase("idle")
+	desk.lists("Phone", false)
+}
+
+func TestMissedWithoutNotifications(t *testing.T) {
+	_, url := testHub(t, config{AccessCode: testCode})
+	desk := open(t, url, "one", "Desk", testCode)
+	phone := open(t, url, "two", "Phone", testCode)
+	desk.lists("Phone", true)
+	desk.do(map[string]any{"action": "dial", "peer": "Phone"})
+	phone.phase("incoming")
+	desk.do(map[string]any{"action": "hangup", "id": desk.phase("ringing")})
+	phone.missed(1)
+	phone.Close()
+	desk.lists("Phone", false)
+	open(t, url, "two", "Phone", testCode).missed(1) // kept across a reload
+}
+
+func TestAllowedPush(t *testing.T) {
+	for endpoint, want := range map[string]bool{
+		"https://web.push.apple.com/abc":                       true,
+		"https://fcm.googleapis.com/fcm/send/abc":              true,
+		"https://updates.push.services.mozilla.com/wpush/v2/a": true,
+		"http://fcm.googleapis.com/x":                          false,
+		"https://fcm.googleapis.com:8443/x":                    false,
+		"https://fcm.googleapis.com.example.com/x":             false,
+		"https://fcm.googleapis.com@192.0.2.1/x":               false,
+		"https://192.0.2.1/x":                                  false,
+	} {
+		if got := allowedPush(endpoint); got != want {
+			t.Errorf("allowedPush(%q) = %v", endpoint, got)
+		}
+	}
+}

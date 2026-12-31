@@ -40,7 +40,12 @@ func testHub(t *testing.T, cfg config, rooms ...peer) (*hub, string) {
 	server := httptest.NewServer(http.HandlerFunc(h.connectBrowser))
 	t.Cleanup(func() {
 		for _, b := range h.all() {
-			b.owner.socket.Close()
+			b.mu.Lock()
+			b.leave()
+			if b.client != nil {
+				b.client.socket.Close()
+			}
+			b.mu.Unlock()
 			<-b.done
 		}
 		server.Close()
@@ -67,6 +72,11 @@ type testBrowser struct {
 
 func open(t *testing.T, url, id, name, code string) *testBrowser {
 	t.Helper()
+	return openWith(t, url, map[string]any{"action": "hello", "code": code, "browser": id, "name": name})
+}
+
+func openWith(t *testing.T, url string, hello map[string]any) *testBrowser {
+	t.Helper()
 	s, _, err := websocket.DefaultDialer.Dial(url, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +84,7 @@ func open(t *testing.T, url, id, name, code string) *testBrowser {
 	t.Cleanup(func() { s.Close() })
 	_ = s.SetReadDeadline(time.Now().Add(10 * time.Second))
 	b := &testBrowser{Conn: s, t: t}
-	b.do(map[string]any{"action": "hello", "code": code, "browser": id, "name": name})
+	b.do(hello)
 	if err := s.ReadJSON(&b.hello); err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +175,26 @@ func TestSeveralBrowsers(t *testing.T) {
 	desk.lists("Phone", false)
 }
 
+func TestPageReturnsDuringCall(t *testing.T) {
+	_, url := testHub(t, config{AccessCode: testCode})
+	desk := open(t, url, "one", "Desk", testCode)
+	hello := map[string]any{"action": "hello", "code": testCode, "browser": "two", "name": "Phone", "page": "p"}
+	phone := openWith(t, url, hello)
+	desk.lists("Phone", true)
+	desk.do(map[string]any{"action": "dial", "peer": "Phone"})
+	phone.do(map[string]any{"action": "answer", "id": phone.phase("incoming")})
+	desk.phase("active")
+	// Another tab has to wait for the call, and is told to try again.
+	if other := open(t, url, "two", "Phone", testCode); other.hello["type"] != "denied" || other.hello["retry"] != true {
+		t.Errorf("another tab: %v", other.hello)
+	}
+	// The same page lost its network, for example by leaving Wi-Fi, and returns at once.
+	if again := openWith(t, url, hello); again.hello["type"] != "ready" || again.hello["name"] != "Phone" {
+		t.Errorf("the page could not return: %v", again.hello)
+	}
+	desk.phase("idle")
+}
+
 func TestBrowserReconnects(t *testing.T) {
 	h, url := testHub(t, config{AccessCode: testCode})
 	first := open(t, url, "one", "Desk", testCode)
@@ -183,7 +213,7 @@ func TestBrowserReconnects(t *testing.T) {
 		t.Fatalf("a new browser took port %d", got)
 	}
 	open(t, url, "one", "Desk", testCode)
-	if !slices.ContainsFunc(h.all(), func(b *bridge) bool { return b.port == port && b.owner.id == "one" }) {
+	if !slices.ContainsFunc(h.all(), func(b *bridge) bool { return b.port == port && b.id == "one" }) {
 		t.Error("the returning browser did not get its port back")
 	}
 }

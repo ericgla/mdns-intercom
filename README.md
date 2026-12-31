@@ -62,7 +62,23 @@ It must match exactly on every device, including capitals and hyphens. It is sep
 - Select **Record** for a voice broadcast of up to 15 seconds. You can include a short text caption. A text-only broadcast uses the device's native announcement behavior, which shows text on displays and plays the announcement chime. The device's quiet hours still apply.
 - Broadcasts go to all devices unless you choose one under **Send to**. The choice returns to **All devices** after each delivery.
 - Broadcasts from other devices appear under **Received broadcasts** while you are connected. Each shows when it arrived, and the trash can removes it from the list. The latest eight are kept until you disconnect. Incoming voice plays right away unless you are on a call or recording. Browsers block sound until you click or tap the page once after opening it, so a recording that arrives before that plays at your first click. **Play** replays an available clip.
-- Up to 10 browsers can be connected at once. Each is a separate device with its own name, channel and calls, and they can call each other. A browser is only online while its page is connected, and opening the page in a second tab moves the intercom to that tab. Select the device name at the top of the page to disconnect. Keep the connected tab open and in the foreground to reliably receive calls, especially on phones. Calls require an explicit answer in the browser. This version has no push notification for a locked phone or closed tab.
+- Up to 10 browsers can be connected at once. Each is a separate device with its own name, channel and calls, and they can call each other. Opening the page in a second tab moves the intercom to that tab. Select the device name at the top of the page to disconnect.
+
+## Calls while the page is closed
+
+Without notifications, a browser is only online while its page is connected. To get calls when the page is closed or the phone is locked, open the menu and turn on **Call notifications**. On an iPhone or iPad (iOS 16.4 or newer), add the page to the Home Screen first and open it from there.
+
+- The browser then stays in the device lists, marked **(Browser, away)**. Tap the notification to open the page, then select **Answer**. Calls ring for 55 seconds.
+- Unanswered calls appear under **Missed calls**, and as a notification if the page was not in view. The list stays until you clear it.
+- Broadcasts still need a connected page.
+- Notifications go through the browser maker's service, such as Apple's, Google's or Mozilla's, so the bridge needs outgoing internet access. Their contents, including the caller's name, are encrypted for your browser. The calls themselves never leave your network or VPN.
+- The bridge keeps its notification keys, subscriptions and missed calls in `push.json` next to `config.json`. Treat that file as a secret. A browser that has not connected for 60 days is removed.
+
+## Away from home
+
+The page reconnects by itself after it loses the bridge, for example when a phone moves between Wi-Fi and a cellular network. Once a browser has connected, the page also opens without the bridge and waits for it. A call in progress ends when the connection is lost.
+
+To use the intercom away from home, connect to your home network with a VPN. The phone must be able to resolve and reach the page's address through it. The VPN does not need to carry mDNS, because the bridge does the discovery. Do not expose the bridge to the internet.
 
 ## Developing the UI
 

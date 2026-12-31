@@ -1,0 +1,315 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	webpush "github.com/SherClockHolmes/webpush-go"
+)
+
+const (
+	maxMissed = 20
+	// keepUnused is how long a browser that never comes back stays reachable.
+	keepUnused = 60 * 24 * time.Hour
+)
+
+type missedCall struct {
+	ID   uint32    `json:"id"`
+	From string    `json:"from"`
+	Time time.Time `json:"time"`
+}
+
+// record is what the server remembers about a browser between connections.
+type record struct {
+	ID      string                `json:"id"`
+	Name    string                `json:"name"`
+	Channel string                `json:"channel,omitempty"` // empty for the default
+	Port    int                   `json:"port"`
+	Push    *webpush.Subscription `json:"push,omitempty"` // set while notifications are on
+	Missed  []missedCall          `json:"missed,omitempty"`
+	Seen    time.Time             `json:"seen"`
+}
+
+// pushState is saved next to the configuration. It holds a private key.
+type pushState struct {
+	PublicKey  string    `json:"public_key"`
+	PrivateKey string    `json:"private_key"`
+	Browsers   []*record `json:"browsers"`
+}
+
+// loadPush reads the saved browsers. Without a path nothing is saved.
+func (h *hub) loadPush(path string) error {
+	h.pushPath = path
+	var state pushState
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		if err := json.Unmarshal(data, &state); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	for _, r := range state.Browsers {
+		if r != nil && r.ID != "" && time.Since(r.Seen) < keepUnused {
+			h.records[r.ID] = r
+			if i := r.Port - h.config.LANPort; i >= 0 && i < maxBrowsers {
+				h.ports[i] = portUse{id: r.ID, released: r.Seen}
+			}
+		}
+	}
+	if state.PrivateKey != "" && state.PublicKey != "" {
+		h.vapidPrivate, h.vapidPublic = state.PrivateKey, state.PublicKey
+		return nil
+	}
+	if h.vapidPrivate, h.vapidPublic, err = webpush.GenerateVAPIDKeys(); err != nil {
+		return err
+	}
+	return h.savePush()
+}
+
+func (h *hub) savePush() error {
+	if h.pushPath == "" {
+		return nil
+	}
+	h.saving.Lock()
+	defer h.saving.Unlock()
+	h.mu.Lock()
+	state := pushState{PublicKey: h.vapidPublic, PrivateKey: h.vapidPrivate, Browsers: []*record{}}
+	for _, r := range h.records {
+		state.Browsers = append(state.Browsers, r)
+	}
+	slices.SortFunc(state.Browsers, func(a, b *record) int { return strings.Compare(a.ID, b.ID) })
+	data, err := json.MarshalIndent(state, "", "  ")
+	h.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return writePrivate(h.pushPath, append(data, '\n'))
+}
+
+// remember changes a browser's record and saves it. Records with nothing to keep are dropped.
+func (b *bridge) remember(change func(r *record)) {
+	if b.id == "" {
+		return
+	}
+	h := b.hub
+	h.mu.Lock()
+	r := h.records[b.id]
+	if r == nil {
+		r = &record{ID: b.id}
+		h.records[b.id] = r
+	}
+	r.Name, r.Channel, r.Port, r.Seen = b.wanted, b.savedChannel, b.port, time.Now()
+	change(r)
+	if r.Push == nil && len(r.Missed) == 0 {
+		delete(h.records, b.id)
+	}
+	h.mu.Unlock()
+	h.save()
+}
+
+// save writes in the background, because callers may hold a bridge's mutex.
+func (h *hub) save() {
+	go func() {
+		if err := h.savePush(); err != nil {
+			log.Printf("saving notifications: %v", err)
+		}
+	}()
+}
+
+func (b *bridge) subscription() *webpush.Subscription {
+	b.hub.mu.Lock()
+	defer b.hub.mu.Unlock()
+	if r := b.hub.records[b.id]; r != nil && b.id != "" {
+		return r.Push
+	}
+	return nil
+}
+
+func (b *bridge) missedCalls() []missedCall {
+	b.hub.mu.Lock()
+	defer b.hub.mu.Unlock()
+	if r := b.hub.records[b.id]; r != nil && b.id != "" {
+		return slices.Clone(r.Missed)
+	}
+	return nil
+}
+
+// sendMissedLocked is called with the bridge mutex held.
+func (b *bridge) sendMissedLocked() {
+	if b.client != nil {
+		_ = b.client.send(map[string]any{"type": "missed", "calls": append([]missedCall{}, b.missedCalls()...)})
+	}
+}
+
+// missedLocked records a call that ended without an answer. The bridge mutex must be held.
+func (b *bridge) missedLocked(from string, pushed bool) {
+	m := missedCall{ID: rand.Uint32() | 1, From: from, Time: time.Now()}
+	b.remember(func(r *record) {
+		r.Missed = append([]missedCall{m}, r.Missed...)
+		r.Missed = r.Missed[:min(len(r.Missed), maxMissed)]
+	})
+	b.sendMissedLocked()
+	if pushed || b.client == nil || b.client.hidden {
+		b.notify("missed", from)
+	}
+}
+
+// dismiss removes one missed call, or all for 0.
+func (b *bridge) dismiss(id uint32) {
+	b.remember(func(r *record) {
+		r.Missed = slices.DeleteFunc(r.Missed, func(m missedCall) bool { return id == 0 || m.ID == id })
+	})
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sendMissedLocked()
+}
+
+// allowedPush limits where a browser can make the server send requests.
+func allowedPush(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") || len(endpoint) > 2048 {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "fcm.googleapis.com" || host == "jmt17.google.com" ||
+		strings.HasSuffix(host, ".push.apple.com") ||
+		strings.HasSuffix(host, ".push.services.mozilla.com") ||
+		strings.HasSuffix(host, ".notify.windows.com")
+}
+
+// subscribe turns notifications on, or off without a subscription.
+func (b *bridge) subscribe(c *browser, s *webpush.Subscription, test bool) {
+	if s != nil && (b.id == "" || !b.hub.pushAllowed(s.Endpoint) || len(s.Keys.Auth) > 64 || len(s.Keys.P256dh) > 256) {
+		_ = c.send(map[string]any{"type": "push", "on": false, "error": "This browser's notification service is not supported."})
+		return
+	}
+	b.remember(func(r *record) { r.Push = s })
+	_ = c.send(map[string]any{"type": "push", "on": s != nil})
+	if s != nil && test {
+		b.notify("test", "")
+	}
+}
+
+var pushClient = &http.Client{
+	Timeout:       10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// notify queues a notification, so that they arrive in order.
+func (b *bridge) notify(kind, from string) {
+	if b.subscription() == nil {
+		return
+	}
+	message, _ := json.Marshal(map[string]any{
+		"type": kind, "from": from, "time": time.Now().UnixMilli(), "missed": len(b.missedCalls()),
+	})
+	ttl := 24 * 60 * 60
+	if kind != "missed" {
+		ttl = int(ringTime.Seconds()) // pointless once the call is over
+	}
+	select {
+	case b.pushes <- pushMessage{message, ttl}:
+	default:
+	}
+}
+
+type pushMessage struct {
+	body []byte
+	ttl  int
+}
+
+func (b *bridge) sendPushes(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case m := <-b.pushes:
+			b.push(ctx, m)
+		}
+	}
+}
+
+func (b *bridge) push(ctx context.Context, m pushMessage) {
+	s := b.subscription()
+	if s == nil {
+		return
+	}
+	// Errors can contain the subscription's address, which is a secret, so they are not logged in full.
+	resp, err := webpush.SendNotificationWithContext(ctx, m.body, s, &webpush.Options{
+		HTTPClient: b.hub.pushClient, TTL: m.ttl, Urgency: webpush.UrgencyHigh, Topic: "call",
+		// Services require a contact. This one is a placeholder that identifies nobody.
+		Subscriber:     "https://example.com",
+		VAPIDPublicKey: b.hub.vapidPublic, VAPIDPrivateKey: b.hub.vapidPrivate,
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("could not reach the notification service for %s", b.currentName())
+		}
+		return
+	}
+	resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		log.Printf("%s no longer accepts notifications.", b.currentName())
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.remember(func(r *record) {
+			if r.Push != nil && r.Push.Endpoint == s.Endpoint {
+				r.Push = nil
+			}
+		})
+		if b.client != nil {
+			_ = b.client.send(map[string]any{"type": "push", "on": false})
+		} else if b.subscription() == nil {
+			b.finishLocked(b.call, "")
+			b.leave()
+		}
+	case resp.StatusCode >= 300:
+		log.Printf("notification service refused a message for %s: %s", b.currentName(), resp.Status)
+	}
+}
+
+// restore puts browsers with notifications back on the network after a restart.
+func (h *hub) restore(ctx context.Context) {
+	h.discover(ctx, nil) // names in use
+	h.mu.Lock()
+	var ids []string
+	for id, r := range h.records {
+		if r.Push != nil {
+			ids = append(ids, id)
+		}
+	}
+	h.mu.Unlock()
+	for _, id := range ids {
+		h.joining.Lock()
+		h.mu.Lock()
+		r := h.records[id]
+		ok := r != nil && r.Push != nil && h.findLocked(id) == nil
+		var saved record
+		if ok {
+			saved = *r
+		}
+		h.mu.Unlock()
+		if ok {
+			if b, err := h.open(id); err == nil {
+				b.channel, b.savedChannel = saved.Channel, saved.Channel
+				b.useName(saved.Name)
+				go b.serve()
+			}
+		}
+		h.joining.Unlock()
+	}
+}

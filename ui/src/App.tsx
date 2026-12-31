@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react'
 import {
-  Info, LogOut, Megaphone, Menu as MenuIcon, Mic, MicOff, Monitor, Moon, Phone, PhoneOff, Play, QrCode, RefreshCw, Send,
-  Square, Sun, Trash2, Volume2, X,
+  Bell, BellOff, Info, LogOut, Megaphone, Menu as MenuIcon, Mic, MicOff, Monitor, Moon, Phone, PhoneMissed, PhoneOff, Play, QrCode, RefreshCw, Send,
+  Square, Sun, Trash2, Volume2, WifiOff, X,
 } from 'lucide-react'
 import {QRCodeSVG} from 'qrcode.react'
 
@@ -15,6 +15,7 @@ import {Textarea} from '@/components/ui/textarea'
 import {ToggleGroup, ToggleGroupItem} from '@/components/ui/toggle-group'
 import * as intercom from '@/lib/intercom'
 import {useIntercom} from '@/lib/intercom'
+import {pushSupport} from '@/lib/push'
 
 type Theme = 'system' | 'light' | 'dark'
 declare global {
@@ -44,7 +45,7 @@ function ThemePicker() {
 }
 
 function Header() {
-  const {connected, connecting, deviceName} = useIntercom()
+  const {connected, connecting, reconnecting, deviceName} = useIntercom()
   return (
     <header className="flex flex-wrap items-end justify-between gap-3">
       <h1 className="font-heading text-3xl font-bold tracking-tight sm:text-4xl">
@@ -63,7 +64,7 @@ function Header() {
         ) : (
           <Badge variant="outline" className="h-8 gap-2 px-3">
             <span className="size-2 shrink-0 rounded-full bg-muted-foreground" />
-            {connecting ? 'Connecting' : 'Disconnected'}
+            {reconnecting ? 'Reconnecting' : connecting ? 'Connecting' : 'Disconnected'}
           </Badge>
         )}
         <Menu />
@@ -89,6 +90,21 @@ function Login() {
           />
           <Button className="justify-self-start" disabled={connecting}>Connect</Button>
         </form>
+      </CardContent>
+    </Card>
+  )
+}
+
+function ReconnectingCard() {
+  return (
+    <Card className="w-full max-w-md">
+      <CardHeader>
+        <CardTitle><h2 role="status" className="flex items-center gap-2"><WifiOff className="size-4" /> Can't reach the intercom</h2></CardTitle>
+        <CardDescription>Check that you are on your home network or VPN. This device reconnects by itself.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap gap-2">
+        <Button onClick={intercom.retryNow}><RefreshCw /> Try now</Button>
+        <Button variant="ghost" onClick={intercom.disconnect}>Stop trying</Button>
       </CardContent>
     </Card>
   )
@@ -158,6 +174,28 @@ function PhoneLink() {
   )
 }
 
+function CallNotifications() {
+  const {pushOn, savingPush, pushError} = useIntercom()
+  const support = pushSupport()
+  return (
+    <div className="grid gap-2">
+      <p className="font-medium">Call notifications</p>
+      <p className="text-muted-foreground">
+        {support === 'install' ? 'To get notifications, choose Share, then Add to Home Screen, and open the intercom from there.'
+          : support === 'no' ? 'This browser does not support notifications.'
+          : pushOn ? 'On. Calls reach this device when the page is closed or your screen is locked.'
+          : 'Get notified of calls when the page is closed or your screen is locked.'}
+      </p>
+      {support === 'yes' && (
+        <Button variant="outline" className="justify-self-start" disabled={savingPush} onClick={() => void intercom.setPush(!pushOn)}>
+          {pushOn ? <BellOff /> : <Bell />} {pushOn ? 'Turn off' : 'Turn on'}
+        </Button>
+      )}
+      <p role="status" className="text-destructive empty:hidden">{pushError}</p>
+    </div>
+  )
+}
+
 function Menu() {
   const {
     menuOpen, connected, deviceName, savingName, nameError, nameStatus, channel, savingChannel, channelError, channelStatus, phase,
@@ -222,6 +260,7 @@ function Menu() {
                 </form>
               </>
             )}
+            {connected && <CallNotifications />}
             <div className="grid gap-2">
               <p className="font-medium">Theme</p>
               <ThemePicker />
@@ -231,6 +270,52 @@ function Menu() {
         )}
       </dialog>
     </>
+  )
+}
+
+function MissedCallsCard() {
+  const {missed, peers, phase, startingMic, recording, micOn} = useIntercom()
+  if (!missed.length) return null
+  const busy = phase !== 'idle' || startingMic || recording || micOn
+  return (
+    <Card className="ring-2 ring-destructive/60" role="region" aria-labelledby="missed-title">
+      <CardHeader>
+        <CardTitle><h2 id="missed-title" className="flex items-center gap-2">
+          <PhoneMissed className="size-4 text-destructive" /> {missed.length === 1 ? 'Missed call' : missed.length + ' missed calls'}
+        </h2></CardTitle>
+        {missed.length > 1 && (
+          <CardAction><Button variant="outline" onClick={() => intercom.dismissMissed()}>Clear all</Button></CardAction>
+        )}
+      </CardHeader>
+      <CardContent>
+        <ul className="divide-y" aria-live="polite">
+          {missed.map(({id, from, time}) => (
+            <li key={id} className="flex items-center justify-between gap-3 py-2">
+              <div className="min-w-0 wrap-anywhere">
+                <strong className="mr-2 font-medium text-name">{from}</strong>
+                <time dateTime={time} className="text-xs text-muted-foreground">{receivedFormat.format(new Date(time))}</time>
+              </div>
+              <div className="flex shrink-0 gap-2">
+                {peers.some(peer => peer.name === from && !peer.announce_only) && (
+                  <Button
+                    disabled={busy} aria-label={'Call back ' + from}
+                    onClick={() => { intercom.dismissMissed(id); void intercom.startCall(from) }}
+                  >
+                    <Phone /> Call back
+                  </Button>
+                )}
+                <Button
+                  variant="ghost" size="icon" title="Remove" aria-label={'Remove missed call from ' + from}
+                  onClick={() => intercom.dismissMissed(id)}
+                >
+                  <Trash2 />
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -256,7 +341,7 @@ function RoomsCard() {
           {peers.map(peer => (
             <li key={peer.name} className="flex min-h-12 items-center justify-between gap-3 py-2">
               <span className="min-w-0 wrap-anywhere text-name">
-                {peer.name} <span className="text-xs whitespace-nowrap text-muted-foreground">({peer.browser ? 'Browser' : 'Device'})</span>
+                {peer.name} <span className="text-xs whitespace-nowrap text-muted-foreground">({peer.browser ? peer.away ? 'Browser, away' : 'Browser' : 'Device'})</span>
               </span>
               {!peer.announce_only && (
                 <Button disabled={busy} aria-label={'Call ' + peer.name} onClick={() => intercom.startCall(peer.name)}>
@@ -365,7 +450,7 @@ function AnnouncementsCard() {
 }
 
 export function App() {
-  const {connected, notice} = useIntercom()
+  const {connected, reconnecting, notice} = useIntercom()
   return (
     <main className="mx-auto grid max-w-4xl gap-4 p-4 sm:p-8">
       <Header />
@@ -378,10 +463,16 @@ export function App() {
       {connected ? (
         <>
           <CallCard />
+          <MissedCallsCard />
           <div className="grid items-start gap-4 md:grid-cols-2">
             <RoomsCard />
             <BroadcastCard />
           </div>
+          <AnnouncementsCard />
+        </>
+      ) : reconnecting ? (
+        <>
+          <ReconnectingCard />
           <AnnouncementsCard />
         </>
       ) : <Login />}
