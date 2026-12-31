@@ -69,4 +69,6 @@ The interface in `ui/` uses React, Tailwind CSS and [shadcn/ui](https://ui.shadc
 
 Build the UI, run `go test -race ./...` and then try one call in each direction and one recorded broadcast in each direction. Repeat on a phone over HTTPS. During a call, verify mute, decline, and hang-up from either side.
 
-The Noise transport in `sealed/` comes from v1.2.2 of the device firmware linked above and retains its MIT license.
+## License
+
+[MIT](LICENSE). The Noise transport in `sealed/` comes from v1.2.2 of the device firmware linked above and keeps its own MIT license, in `sealed/LICENSE`.
