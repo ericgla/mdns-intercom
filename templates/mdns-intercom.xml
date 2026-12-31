@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>mdns-intercom</Name>
+  <Repository>ghcr.io/ericgla/mdns-intercom:latest</Repository>
+  <Registry>https://github.com/ericgla/mdns-intercom/pkgs/container/mdns-intercom</Registry>
+  <!-- Host networking is required: devices find each other over mDNS. -->
+  <Network>host</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/ericgla/mdns-intercom/issues</Support>
+  <Project>https://github.com/ericgla/mdns-intercom</Project>
+  <ReadMe>https://github.com/ericgla/mdns-intercom#unraid</ReadMe>
+  <Overview>A home intercom that runs in the browser, or as a PWA. Call any phone, tablet or computer in the house, or broadcast a voice or text message to all of them. Get notified of calls and broadcasts when the page is closed. It also works with smart devices that run the TECHO5 firmware.
+
+After installing, open the WebUI and accept the certificate warning. Your access code is in config.json in the appdata folder, unless you set one here. Notifications and the PWA need a trusted certificate, for example from a reverse proxy.</Overview>
+  <Category>HomeAutomation Network:Voip</Category>
+  <ExtraSearchTerms>intercom broadcast announcement voice call pwa mdns techo5 echo show</ExtraSearchTerms>
+  <License>MIT</License>
+  <WebUI>https://[IP]:[PORT:8443]</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/ericgla/mdns-intercom/main/templates/mdns-intercom.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/ericgla/mdns-intercom/main/ui/public/icon-512.png</Icon>
+  <ExtraParams>--read-only --cap-drop=ALL --security-opt=no-new-privileges:true</ExtraParams>
+  <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/mdns-intercom" Mode="rw" Description="Holds config.json, the certificate and the notification sign-ups." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Access code" Target="INTERCOM_ACCESS_CODE" Default="" Mode="" Description="Browsers enter this once to sign in. Use at least 16 characters. Leave it blank to have a random one created in config.json." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Channel" Target="INTERCOM_CHANNEL" Default="" Mode="" Description="A secret shared by all your devices. If you have TECHO5 devices, use their house word. Leave it blank to have a random one created in config.json." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Web port" Target="INTERCOM_WEB_PORT" Default="8443" Mode="" Description="HTTPS port of the web page. If you change it, also change the port in the WebUI address (Advanced View)." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="First call port" Target="INTERCOM_LAN_PORT" Default="8181" Mode="" Description="Connected browsers use 10 ports, counting up from this one. Ports already in use are skipped." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="LAN IP" Target="INTERCOM_LAN_IP" Default="" Mode="" Description="The server's IPv4 address on your home network. Leave it blank to detect it. Set it if the server has several networks." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+</Container>

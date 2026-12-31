@@ -15,6 +15,8 @@ COPY --from=ui /src/web ./web
 RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /mdns-intercom .
 
 FROM scratch
+LABEL org.opencontainers.image.source="https://github.com/ericgla/mdns-intercom"
+LABEL org.opencontainers.image.licenses="MIT"
 COPY --from=build /mdns-intercom /mdns-intercom
 # Notification services are reached over HTTPS.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/

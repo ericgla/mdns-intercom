@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -39,15 +40,57 @@ func lanAddress() string {
 	return conn.LocalAddr().(*net.UDPAddr).IP.String()
 }
 
+// applyEnvironment lets container settings override the file. Empty variables are ignored.
+func applyEnvironment(cfg *config) error {
+	for name, field := range map[string]*string{
+		"INTERCOM_CHANNEL": &cfg.Channel, "INTERCOM_ACCESS_CODE": &cfg.AccessCode, "INTERCOM_LAN_IP": &cfg.LANIP,
+	} {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			*field = value
+		}
+	}
+	port := func(name string) (int, error) {
+		value := strings.TrimSpace(os.Getenv(name))
+		if value == "" {
+			return 0, nil
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 || n > 65535 {
+			return 0, fmt.Errorf("%s must be a port number", name)
+		}
+		return n, nil
+	}
+	lan, err := port("INTERCOM_LAN_PORT")
+	if err != nil {
+		return err
+	}
+	if lan != 0 {
+		cfg.LANPort = lan
+	}
+	web, err := port("INTERCOM_WEB_PORT")
+	if err != nil {
+		return err
+	}
+	if web != 0 {
+		// This port is open to the network, so it always uses HTTPS.
+		cfg.WebListen = net.JoinHostPort("0.0.0.0", strconv.Itoa(web))
+		if cfg.TLSCert == "" && cfg.TLSKey == "" {
+			cfg.TLSCert, cfg.TLSKey = "cert.pem", "key.pem"
+		}
+	}
+	return nil
+}
+
 // loadConfig reads the configuration, creating it on first start. It fills in a missing
-// channel or access code and saves it, but never replaces one that is set.
+// channel or access code and saves it, but never replaces one that is set. Settings from the
+// environment are used but not saved.
 func loadConfig(path string) (config, error) {
 	var cfg config
 	data, err := os.ReadFile(path)
 	created := errors.Is(err, fs.ErrNotExist)
 	switch {
 	case created:
-		cfg = config{Name: "Web Intercom", LANIP: lanAddress(), LANPort: 8181, WebListen: "127.0.0.1:8443"}
+		cfg = config{Name: "Web Intercom", LANPort: 8181, WebListen: "127.0.0.1:8443"}
 	case err != nil:
 		return cfg, err
 	default:
@@ -57,19 +100,28 @@ func loadConfig(path string) (config, error) {
 			return cfg, err
 		}
 	}
+	saved := cfg
+	if err := applyEnvironment(&cfg); err != nil {
+		return cfg, err
+	}
+	if cfg.LANIP == "" {
+		cfg.LANIP = lanAddress()
+	}
 	var generated []string
 	if strings.TrimSpace(cfg.Channel) == "" {
 		cfg.Channel = randomWord()
+		saved.Channel = cfg.Channel
 		generated = append(generated, "channel")
 	}
 	if strings.TrimSpace(cfg.AccessCode) == "" {
 		cfg.AccessCode = randomWord()
+		saved.AccessCode = cfg.AccessCode
 		generated = append(generated, "access_code")
 	}
 	if len(generated) == 0 {
 		return cfg, nil
 	}
-	if err := saveConfig(path, cfg); err != nil {
+	if err := saveConfig(path, saved); err != nil {
 		return cfg, fmt.Errorf("saving the generated %s: %w", strings.Join(generated, " and "), err)
 	}
 	if created {

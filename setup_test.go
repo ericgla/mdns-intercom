@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/tls"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -63,5 +65,70 @@ func TestRandomWordsDiffer(t *testing.T) {
 			t.Fatalf("bad or repeated word %q", word)
 		}
 		seen[word] = true
+	}
+}
+
+func TestEnvironmentOverridesAreNotSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("INTERCOM_CHANNEL", " Our House ")
+	t.Setenv("INTERCOM_LAN_IP", "192.168.1.9")
+	t.Setenv("INTERCOM_WEB_PORT", "9443")
+	t.Setenv("INTERCOM_LAN_PORT", "")
+	cfg, err := readConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Channel != "Our House" || cfg.LANIP != "192.168.1.9" || cfg.WebListen != "0.0.0.0:9443" ||
+		cfg.LANPort != 8181 || cfg.TLSCert != "cert.pem" || cfg.TLSKey != "key.pem" || !wordFormat.MatchString(cfg.AccessCode) {
+		t.Fatalf("config with environment settings: %+v", cfg)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(data), "Our House") || strings.Contains(string(data), "192.168.1.9") || !strings.Contains(string(data), cfg.AccessCode) {
+		t.Fatalf("saved config %s, error %v", data, err)
+	}
+	again, err := readConfig(path)
+	if err != nil || again.AccessCode != cfg.AccessCode {
+		t.Fatalf("second start changed the access code, error %v", err)
+	}
+	t.Setenv("INTERCOM_WEB_PORT", "https")
+	if _, err := readConfig(path); err == nil {
+		t.Fatal("accepted a web port that is not a number")
+	}
+}
+
+func TestSelfSignedCertificate(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	read := func() string {
+		data, err := os.ReadFile(cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if err := ensureCertificate(cert, key, "192.168.1.9"); err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil || pair.Leaf.VerifyHostname("192.168.1.9") != nil {
+		t.Fatalf("unusable certificate, error %v", err)
+	}
+	if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("key mode %v, error %v", info.Mode(), err)
+	}
+	first := read()
+	if err := ensureCertificate(cert, key, "192.168.1.9"); err != nil || read() != first {
+		t.Fatalf("replaced a good certificate, error %v", err)
+	}
+	if err := ensureCertificate(cert, key, "192.168.1.10"); err != nil || read() == first {
+		t.Fatalf("kept a certificate for another address, error %v", err)
+	}
+	// A missing key is a mistake to report, not a reason to replace someone's certificate.
+	second := read()
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureCertificate(cert, key, "192.168.1.10"); err == nil || read() != second {
+		t.Fatal("did not report the missing key")
 	}
 }

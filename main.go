@@ -204,6 +204,11 @@ func run(cfg config, pushPath string) error {
 		return fmt.Errorf("lan_ip: %w", err)
 	}
 	probe.Close()
+	if cfg.TLSCert != "" {
+		if err := ensureCertificate(cfg.TLSCert, cfg.TLSKey, cfg.LANIP); err != nil {
+			return fmt.Errorf("certificate: %w", err)
+		}
+	}
 	h := newHub(cfg)
 	if err := h.loadPush(pushPath); err != nil {
 		return fmt.Errorf("notifications: %w", err)

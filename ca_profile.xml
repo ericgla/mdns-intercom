@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>Self-hosted apps for the home network.</Profile>
+  <Icon>https://raw.githubusercontent.com/ericgla/mdns-intercom/main/ui/public/icon-512.png</Icon>
+  <WebPage>https://github.com/ericgla</WebPage>
+</CommunityApplications>

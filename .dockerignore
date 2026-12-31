@@ -13,3 +13,6 @@ Dockerfile
 docker-compose.yml
 skills
 video
+.github
+templates
+ca_profile.xml

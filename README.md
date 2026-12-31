@@ -11,8 +11,8 @@ It uses the same call protocol as [TECHO5](https://github.com/HuskerMinion/techo
 ## Run it on your home network
 
 1. Pick a host that is always on. The host and all of your devices must be on the same local network, with mDNS (multicast DNS) allowed between them. Guest networks, separate VLANs and Wi-Fi client isolation often block it. Install Go 1.26 or newer and Node.js 22 or newer on the host, or use the included `docker-compose.yml`, which builds everything in Docker.
-2. Copy `config.example.json` to `config.json`. Set `name` to a device name to use when the type of device is unknown, and `lan_ip` to the host's LAN IPv4 address. Set `channel` to the house word your devices already share, if they have one. Leave `channel` and `access_code` empty to have random ones created on the first start. See [Channels](#channels). Update the devices to a firmware version that sends signed announcements.
-3. Configure browser HTTPS. For direct HTTPS, point `tls_cert` and `tls_key` at a certificate and key for the host name or address you will open on your phone. The phone must trust that certificate. If you already have an HTTPS reverse proxy, clear both TLS fields, set `web_listen` to `127.0.0.1:8443`, and proxy the site and its `/socket` WebSocket to that address with the public `Host` header preserved. Keep the service on your private network. Browser microphone capture requires a secure context. [MDN microphone permission requirements](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
+2. Copy `config.example.json` to `config.json`. Set `name` to a device name to use when the type of device is unknown, and `lan_ip` to the host's LAN IPv4 address, or leave it empty to detect it at each start. Set `channel` to the house word your devices already share, if they have one. Leave `channel` and `access_code` empty to have random ones created on the first start. See [Channels](#channels). Update the devices to a firmware version that sends signed announcements.
+3. Configure browser HTTPS. For direct HTTPS, point `tls_cert` and `tls_key` at a certificate and key for the host name or address you will open on your phone. The phone must trust that certificate. If neither file exists, the bridge creates a self-signed certificate. Browsers warn about it, and notifications and installing the page need a trusted one. If you already have an HTTPS reverse proxy, clear both TLS fields, set `web_listen` to `127.0.0.1:8443`, and proxy the site and its `/socket` WebSocket to that address with the public `Host` header preserved. Keep the service on your private network. Browser microphone capture requires a secure context. [MDN microphone permission requirements](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
 4. From this folder, build and start the bridge.
 
    ```sh
@@ -33,7 +33,24 @@ Each connected browser has its own TCP port on the bridge, from `8181` to `8190`
 ]
 ```
 
-With Docker, the config folder must be writable by the container's user, `99:100`, so the bridge can save what it creates. If there is no `config.json` at all, the bridge creates one that only accepts browsers on the host itself, so set `web_listen` and the TLS files before using it from another device.
+With Docker, the config folder must be writable by the container's user, `99:100`, so the bridge can save what it creates. If there is no `config.json` at all, the bridge creates one that only accepts browsers on the host itself, so set `web_listen` and the TLS files before using it from another device, or set `INTERCOM_WEB_PORT`.
+
+These environment variables override `config.json` and are not saved in it: `INTERCOM_ACCESS_CODE`, `INTERCOM_CHANNEL`, `INTERCOM_LAN_IP`, `INTERCOM_LAN_PORT` and `INTERCOM_WEB_PORT`. The web port accepts browsers from your whole network, over HTTPS.
+
+## Unraid
+
+The template is [`templates/mdns-intercom.xml`](templates/mdns-intercom.xml). To install it before it is in Community Apps, run this in the Unraid terminal:
+
+```sh
+curl -fL -o /boot/config/plugins/dockerMan/templates-user/my-mdns-intercom.xml \
+  https://raw.githubusercontent.com/ericgla/mdns-intercom/main/templates/mdns-intercom.xml
+```
+
+1. On the **Docker** tab, select **Add Container**, then choose **mdns-intercom** under **Template**.
+2. Set an access code of at least 16 characters, and your channel if your devices already share one. Select **Apply**.
+3. Open the WebUI at `https://your-server-ip:8443`, accept the certificate warning and enter the access code. If you left it blank, find it with `cat /mnt/user/appdata/mdns-intercom/config.json`.
+
+For phones, use a reverse proxy with a trusted certificate: notifications and the installed app need one. Point the proxy at `https://your-server-ip:8443`, turn on WebSocket support, and let it accept the self-signed certificate.
 
 ## Channels
 
@@ -56,7 +73,7 @@ It must match exactly on every device, including capitals and hyphens. It is sep
 
 - The first time a browser signs in, it suggests a device name based on the type of device, such as `iPhone` or `Linux PC`. Browsers do not reveal the device's own name. Open the menu at the top right to change it. Devices show the name in their device list, on calls and on broadcasts. The browser remembers it and applies it each time it connects. Devices can take a couple of minutes to list a new name.
 - If another device already uses a name, the bridge adds a number, such as `iPhone 2`. It checks whenever a browser connects, renames itself, switches channels or refreshes the device list. Devices do not advertise their channel, so the check covers every device on the network.
-- To sign in on a phone, open the menu on a larger screen, select **Show QR code** and scan it with the phone's camera, or with **Scan QR code** on the page's sign-in screen. You can also open `https://your-host/#code=ACCESS_CODE`. The code follows a `#`, so browsers do not send it to the server, and the page removes it from the address bar. Other browsers stay connected. Treat them like the access code itself.
+- To sign in on a phone, open the menu on a device that is signed in, select **Show QR code** and scan it with the phone's camera, or with **Scan QR code** on the page's sign-in screen. You can also open `https://your-host/#code=ACCESS_CODE`. The code follows a `#`, so browsers do not send it to the server, and the page removes it from the address bar. Other browsers stay connected. Treat them like the access code itself.
 - To install it on a phone, open the site in the browser, then choose **Share** and **Add to Home Screen** on an iPhone, or **Install app** in the Chrome menu on Android. On an iPhone, the installed app does not share the browser's sign-in, so use **Scan QR code** once more inside it.
 - The same menu sets the theme: your system setting, light or dark. Each browser remembers its own choice.
 - The list of online devices updates every 15 seconds. Browsers using this app are marked **(Browser)** and all others **(Device)**. Browsers that connect or disconnect show up within a few seconds. Another device that goes offline can stay listed for about 30 seconds.
