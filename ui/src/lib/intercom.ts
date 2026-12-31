@@ -149,6 +149,7 @@ function audioChanged(running: boolean) {
     return
   }
   set({audioBlocked: false, notice: state.notice === audioPrompt ? '' : state.notice})
+  if (state.phase === 'incoming' && !state.startingMic && !mic) startRinging()
   if (unheard && canPlay()) play(unheard)
 }
 
@@ -225,6 +226,12 @@ export function toggleMute() {
   set({muted: !state.muted})
 }
 
+function startRinging() {
+  clearInterval(ringTimer)
+  ring()
+  ringTimer = setInterval(ring, 2300)
+}
+
 function callChanged(message: {phase: Phase; id: number; peer: string; detail?: string}) {
   if (message.phase === 'active' || (message.phase === 'idle' && state.phase === 'incoming')) void clearNotifications('call')
   callID = message.id
@@ -235,8 +242,11 @@ function callChanged(message: {phase: Phase; id: number; peer: string; detail?: 
     set({menuOpen: false}) // it would cover the Answer button
     if (state.recording) stopRecording()
     else releaseMic()
-    ring()
-    ringTimer = setInterval(ring, 2300)
+    startRinging()
+    if (!audioReady) {
+      set({audioBlocked: true})
+      void unlockAudio() // rings if the browser allows it, otherwise at the next tap
+    }
   }
   if (message.phase === 'idle') {
     releaseMic()
@@ -604,7 +614,7 @@ export function start() {
   document.addEventListener('visibilitychange', () => {
     send({action: 'hidden', hidden: document.hidden})
     if (document.hidden) return
-    if (state.connected && state.phase === 'idle') void unlockAudio()
+    if (state.connected) void unlockAudio()
     void clearNotifications('broadcast')
     checkConnection()
   })
@@ -620,7 +630,8 @@ export function start() {
     if (event.data === 'opened') checkConnection()
   })
   // Browsers keep audio suspended until the page is used, so an automatic login needs one click to ring.
-  for (const type of ['click', 'keydown']) {
+  // iPhones may not report a tap on an empty area as a click.
+  for (const type of ['click', 'touchend', 'keydown']) {
     document.addEventListener(type, () => {
       if (state.connected && !audioReady) void unlockAudio()
     })

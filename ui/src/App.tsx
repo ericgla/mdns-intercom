@@ -151,13 +151,14 @@ function ReconnectingCard() {
 }
 
 function CallCard() {
-  const {phase, callPeer, startingMic, muted} = useIntercom()
+  const {phase, callPeer, startingMic, muted, audioBlocked} = useIntercom()
   if (phase === 'idle') return null
   return (
     <Card className="ring-2 ring-success/60" role="region" aria-labelledby="call-title">
       <CardHeader>
         <p role="status" className="font-heading text-xs font-semibold tracking-wide text-success">{phases[phase]}</p>
         <CardTitle className="text-2xl wrap-anywhere"><h2 id="call-title">{callPeer}</h2></CardTitle>
+        {phase === 'incoming' && audioBlocked && <p className="text-muted-foreground">Tap anywhere to hear it ring.</p>}
       </CardHeader>
       <CardContent className="flex flex-wrap gap-2">
         {phase === 'incoming' && (

@@ -119,10 +119,18 @@ export function playAnnouncement(bytes: ArrayBuffer) {
 
 let ringing: GainNode | undefined;
 
+// iPhones mute web pages in silent mode unless they play media. Media also pauses other apps,
+// so this is only for the time that a call rings.
+function ignoreSilentMode(on: boolean) {
+  const session = (navigator as {audioSession?: {type: string}}).audioSession;
+  if (session) session.type = on ? 'playback' : 'auto';
+}
+
 // Three bursts of a two-pitch warble. The pitches sit where small phone speakers are loudest.
 export function ring() {
   if (context?.state !== 'running') return;
-  stopRing();
+  ringing?.disconnect();
+  ignoreSilentMode(true);
   const output = context.createGain();
   output.connect(context.destination);
   ringing = output;
@@ -152,6 +160,8 @@ export function ring() {
 }
 
 export function stopRing() {
-  ringing?.disconnect();
+  if (!ringing) return;
+  ringing.disconnect();
   ringing = undefined;
+  ignoreSilentMode(false);
 }
