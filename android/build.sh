@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the Android app. Needs the Android SDK and NDK, Rust, Go, Node and Java 17 or 21.
 # Usage: ./build.sh [debug|release] [aarch64|armv7|x86_64 ...]   Default: release, all phones.
+# APP_VERSION=1.1.0 sets the version of the app.
 set -eu
 cd "$(dirname "$0")"
 : "${ANDROID_HOME:=$HOME/Android/Sdk}"
@@ -32,4 +33,5 @@ for pid in $pids; do wait "$pid"; done
 
 flags=
 [ $mode = release ] || flags=--debug
+[ -z "${APP_VERSION:-}" ] || flags="$flags --config {\"version\":\"$APP_VERSION\"}"
 npx tauri android build --apk --ci $flags --target "$@"

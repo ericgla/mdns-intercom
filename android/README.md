@@ -34,3 +34,15 @@ storeFile=/home/you/mdns-intercom.jks
 keyAlias=intercom
 password=the password you chose
 ```
+
+## Release
+
+GitHub builds and signs the app (`.github/workflows/android.yml`). It needs the key from above as two repository secrets. Each command sends the value straight to GitHub, and the second one asks for the password:
+
+```sh
+base64 -w0 ~/mdns-intercom.jks | gh secret set ANDROID_KEYSTORE
+gh secret set ANDROID_KEYSTORE_PASSWORD
+```
+
+- **To test**, run the workflow by hand: `gh workflow run android.yml`. The signed APK is an artifact of the run.
+- **To release**, give the version a section in `CHANGELOG.md`, then push a tag such as `v1.1.0`. This creates a GitHub release with the APK and also publishes the Docker image.

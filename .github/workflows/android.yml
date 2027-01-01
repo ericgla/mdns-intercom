@@ -1,0 +1,95 @@
+# Builds and signs the Android app. A version tag, such as v1.1.0, also creates a GitHub release
+# with the APK. Started by hand, it only builds: the signed APK is an artifact of the run.
+# Needs the secrets ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD. See android/README.md.
+name: Android app
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # This job runs code from many packages, so it has no access to the signing key.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version
+        if: github.ref_type == 'tag'
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$GITHUB_REF_NAME is not a version such as v1.1.0"; exit 1; }
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install the Android and Rust tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+        env:
+          NDK_VERSION: 28.2.13676358
+      - name: Build
+        run: ./build.sh
+        working-directory: android
+      - name: Test
+        run: go vet ./... && go test ./...
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned
+          path: android/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned
+          path: unsigned
+      - name: Sign
+        run: |
+          [ -n "$KEYSTORE" ] && [ -n "$KEYSTORE_PASSWORD" ] || { echo "::error::Add the secrets ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD"; exit 1; }
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/36.* | sort -V | tail -1)
+          key=$RUNNER_TEMP/release.jks
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf %s "$KEYSTORE" | base64 -d > "$key")
+          "$tools/zipalign" -c -P 16 4 unsigned/*.apk
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias intercom --ks-pass env:KEYSTORE_PASSWORD \
+            --v4-signing-enabled false --out mdns-intercom.apk unsigned/*.apk
+          "$tools/apksigner" verify --print-certs mdns-intercom.apk
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mdns-intercom
+          path: mdns-intercom.apk
+          if-no-files-found: error
+      - name: Create the release
+        if: github.ref_type == 'tag'
+        run: |
+          # The notes are this version's part of the changelog.
+          awk -v heading="## ${GITHUB_REF_NAME#v} " 'index($0 " ", heading) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          grep -q . notes.md || echo "See CHANGELOG.md." > notes.md
+          gh release create "$GITHUB_REF_NAME" mdns-intercom.apk --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
