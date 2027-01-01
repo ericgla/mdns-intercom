@@ -15,6 +15,7 @@ import {Textarea} from '@/components/ui/textarea'
 import {ToggleGroup, ToggleGroupItem} from '@/components/ui/toggle-group'
 import * as intercom from '@/lib/intercom'
 import {useIntercom} from '@/lib/intercom'
+import {allow, native, newChannel} from '@/lib/native'
 import {pushSupport} from '@/lib/push'
 import {scan} from '@/lib/scan'
 
@@ -46,7 +47,8 @@ function ThemePicker() {
 }
 
 function Header() {
-  const {connected, connecting, reconnecting, deviceName} = useIntercom()
+  const {connected, connecting, reconnecting, deviceName, phase} = useIntercom()
+  const onlyCall = native && phase !== 'idle'
   return (
     <header className="flex flex-wrap items-end justify-between gap-3">
       <h1 className="font-heading text-3xl font-bold tracking-tight sm:text-4xl">
@@ -55,8 +57,8 @@ function Header() {
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {connected ? (
           <Button
-            variant="outline" className="min-w-0 shrink rounded-full px-3" title="Disconnect"
-            aria-label={'Disconnect ' + deviceName} onClick={intercom.disconnect}
+            variant="outline" className="min-w-0 shrink rounded-full px-3" title={native ? 'Go offline' : 'Disconnect'}
+            aria-label={(native ? 'Go offline as ' : 'Disconnect ') + deviceName} onClick={intercom.disconnect}
           >
             <span className="size-2 shrink-0 rounded-full bg-success" />
             <span className="truncate">{deviceName}</span>
@@ -68,7 +70,7 @@ function Header() {
             {reconnecting ? 'Reconnecting' : connecting ? 'Connecting' : 'Disconnected'}
           </Badge>
         )}
-        <Menu />
+        {!onlyCall && <Menu />}
       </div>
     </header>
   )
@@ -135,16 +137,66 @@ function Login() {
   )
 }
 
+function PhoneSetup() {
+  const [channel, setChannel] = useState(intercom.phoneChannel)
+  return (
+    <Card className="w-full max-w-md">
+      <CardHeader>
+        <CardTitle><h2>Go online</h2></CardTitle>
+        <CardDescription>Enter the channel that your other devices use. TECHO5 devices call it the house word.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void intercom.startPhone(channel) }}>
+          <Label htmlFor="setup-channel">Channel</Label>
+          <Input
+            id="setup-channel" required maxLength={64} value={channel} onChange={event => setChannel(event.target.value)}
+            autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+          />
+          <p className="text-muted-foreground">Capitals matter. If you don't have a channel yet, create one here and enter it on your other devices.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button>Go online</Button>
+            <Button type="button" variant="outline" onClick={() => setChannel(newChannel())}>Create a channel</Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  )
+}
+
+function PhonePermissions() {
+  const {phone} = useIntercom()
+  if (!phone) return null
+  const missing = ([
+    ['notifications', 'Calls and broadcasts need notifications to reach you while the app is closed.', 'Allow notifications'],
+    ['fullScreen', 'Let calls fill the screen when the phone is locked.', 'Allow full-screen calls'],
+    ['battery', 'Android may put the app to sleep, and then calls are missed.', 'Allow in the background'],
+  ] as const).filter(([kind]) => !phone[kind])
+  return (
+    <div className="grid gap-2">
+      <p className="font-medium">Calls while the app is closed</p>
+      {!missing.length && <p className="text-muted-foreground">On. Calls and broadcasts reach this phone on Wi-Fi until you go offline.</p>}
+      {missing.map(([kind, reason, label]) => (
+        <div key={kind} className="grid gap-2">
+          <p className="text-muted-foreground">{reason}</p>
+          <Button variant="outline" className="justify-self-start" onClick={() => void allow(kind)}><Bell /> {label}</Button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function ReconnectingCard() {
   return (
     <Card className="w-full max-w-md">
       <CardHeader>
-        <CardTitle><h2 role="status" className="flex items-center gap-2"><WifiOff className="size-4" /> Can't reach the intercom</h2></CardTitle>
-        <CardDescription>Check that you are on your home network or VPN. This device reconnects by itself.</CardDescription>
+        <CardTitle><h2 role="status" className="flex items-center gap-2"><WifiOff className="size-4" /> {native ? 'Not on Wi-Fi' : "Can't reach the intercom"}</h2></CardTitle>
+        <CardDescription>
+          {native ? 'Connect to your home Wi-Fi. The intercom starts by itself.' : 'Check that you are on your home network or VPN. This device reconnects by itself.'}
+        </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap gap-2">
         <Button onClick={intercom.retryNow}><RefreshCw /> Try now</Button>
-        <Button variant="ghost" onClick={intercom.disconnect}>Stop trying</Button>
+        <Button variant="ghost" onClick={intercom.disconnect}>{native ? 'Go offline' : 'Stop trying'}</Button>
       </CardContent>
     </Card>
   )
@@ -291,14 +343,14 @@ function Menu() {
                   <Label htmlFor="channel">Channel</Label>
                   <div className="flex gap-2">
                     <Input
-                      key={channel} id="channel" name="channel" defaultValue={channel} maxLength={64} placeholder="Default channel"
+                      key={channel} id="channel" name="channel" defaultValue={channel} maxLength={64} required={native} placeholder="Default channel"
                       autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                       aria-invalid={Boolean(channelError)} aria-describedby="channel-hint channel-status"
                     />
                     <Button disabled={savingChannel || phase !== 'idle'}>Switch</Button>
                   </div>
                   <p id="channel-hint" className="text-muted-foreground">
-                    You can only call and broadcast to devices on the same channel. Capitals matter. Leave it blank for the default channel.
+                    You can only call and broadcast to devices on the same channel. Capitals matter.{!native && ' Leave it blank for the default channel.'}
                   </p>
                   <p id="channel-status" role="status" className={(channelError ? 'text-destructive' : 'text-success') + ' empty:hidden'}>
                     {channelError || channelStatus}
@@ -306,12 +358,12 @@ function Menu() {
                 </form>
               </>
             )}
-            {connected && <NotificationSettings />}
+            {connected && (native ? <PhonePermissions /> : <NotificationSettings />)}
             <div className="grid gap-2">
               <p className="font-medium">Theme</p>
               <ThemePicker />
             </div>
-            {connected && <PhoneLink />}
+            {connected && !native && <PhoneLink />}
             <p className="mt-auto text-xs text-muted-foreground">Version {__VERSION__}</p>
           </div>
         )}
@@ -536,7 +588,7 @@ function AnnouncementsCard() {
 }
 
 export function App() {
-  const {connected, reconnecting, notice, updateReady, phase, recording} = useIntercom()
+  const {connected, reconnecting, notice, updateReady, phase, recording, phone} = useIntercom()
   return (
     <main className="mx-auto grid max-w-4xl gap-4 p-4 sm:p-8">
       <Header />
@@ -552,7 +604,9 @@ export function App() {
           <Button disabled={phase !== 'idle' || recording} onClick={() => location.reload()}><RefreshCw /> Refresh now</Button>
         </Alert>
       )}
-      {connected ? (
+      {connected && native && phase !== 'idle' ? (
+        <CallCard /> // the phone may be locked, so nothing else shows during a call
+      ) : connected ? (
         <>
           <CallCard />
           <NewBroadcastCard />
@@ -569,7 +623,7 @@ export function App() {
           <ReconnectingCard />
           <AnnouncementsCard />
         </>
-      ) : <Login />}
+      ) : native ? phone && <PhoneSetup /> : <Login />}
     </main>
   )
 }

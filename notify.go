@@ -62,7 +62,7 @@ func (h *hub) loadPush(path string) error {
 		}
 	}
 	for _, r := range state.Browsers {
-		if r != nil && r.ID != "" && time.Since(r.Seen) < keepUnused {
+		if r != nil && r.ID != "" && (h.app != nil || time.Since(r.Seen) < keepUnused) {
 			h.records[r.ID] = r
 			if i := r.Port - h.config.LANPort; i >= 0 && i < maxBrowsers {
 				h.ports[i] = portUse{id: r.ID, released: r.Seen}
@@ -116,7 +116,7 @@ func (b *bridge) remember(change func(r *record)) {
 		r.Seen = time.Now()
 	}
 	change(r)
-	if r.Push == nil && len(r.Missed) == 0 {
+	if r.Push == nil && len(r.Missed) == 0 && h.app == nil {
 		delete(h.records, b.id)
 	}
 	h.mu.Unlock()
@@ -139,6 +139,18 @@ func (b *bridge) subscription() *webpush.Subscription {
 		return r.Push
 	}
 	return nil
+}
+
+// reachableAway reports whether calls and broadcasts reach this browser while its page is closed.
+func (b *bridge) reachableAway() bool {
+	return b.hub.app != nil || b.subscription() != nil
+}
+
+// tellApp passes the state of a call to the phone app's background service.
+func (b *bridge) tellApp(kind, from string) {
+	if b.hub.app != nil {
+		b.hub.app(map[string]any{"type": kind, "from": from})
+	}
 }
 
 func (b *bridge) missedCalls() []missedCall {
@@ -246,6 +258,10 @@ func (b *bridge) notifyBroadcast(m broadcast) {
 // queue keeps notifications in order. One with a topic replaces an earlier one that the
 // service has not delivered yet.
 func (b *bridge) queue(message map[string]any, topic string, ttl time.Duration) {
+	if b.hub.app != nil {
+		b.hub.app(message)
+		return
+	}
 	if b.subscription() == nil {
 		return
 	}
@@ -358,7 +374,7 @@ func (h *hub) restore(ctx context.Context) {
 	h.mu.Lock()
 	var ids []string
 	for id, r := range h.records {
-		if r.Push != nil {
+		if r.Push != nil || h.app != nil {
 			ids = append(ids, id)
 		}
 	}
@@ -367,7 +383,7 @@ func (h *hub) restore(ctx context.Context) {
 		h.joining.Lock()
 		h.mu.Lock()
 		r := h.records[id]
-		ok := r != nil && r.Push != nil && h.findLocked(id) == nil
+		ok := r != nil && (r.Push != nil || h.app != nil) && h.findLocked(id) == nil
 		var saved record
 		if ok {
 			saved = *r

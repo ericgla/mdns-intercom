@@ -18,7 +18,11 @@ func (h *hub) browseMDNS(ctx context.Context) []peer {
 	found := make(map[string]peer)
 	entries := make(chan *zeroconf.ServiceEntry, 16)
 	done := make(chan error, 1)
-	go func() { done <- zeroconf.Browse(ctx, service, domain, entries) }()
+	var options []zeroconf.ClientOption
+	if len(h.ifaces) != 0 {
+		options = append(options, zeroconf.SelectIfaces(h.ifaces))
+	}
+	go func() { done <- zeroconf.Browse(ctx, service, domain, entries, options...) }()
 	for entries != nil {
 		select {
 		case err := <-done:

@@ -128,6 +128,7 @@ func (b *bridge) finishLocked(c *call, detail string) {
 		c.conn.Close()
 	}
 	b.call = nil
+	b.tellApp("call_end", c.peer)
 	b.statusLocked("idle", "", detail)
 	if c.phase == "incoming" && !c.handled {
 		b.missedLocked(c.peer, c.pushed)
@@ -175,6 +176,7 @@ func (b *bridge) commandCall(owner *browser, command string, id uint32, body []b
 func (b *bridge) activate(c *call) {
 	c.phase = "active"
 	c.timer.Stop()
+	b.tellApp("call_active", c.peer)
 	b.statusLocked(c.phase, c.peer, "")
 }
 
@@ -232,7 +234,7 @@ func (b *bridge) incomingCall(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	owner := b.client
 	b.mu.Unlock()
-	if owner == nil && b.subscription() == nil {
+	if owner == nil && !b.reachableAway() {
 		_ = writeMessage(conn, 'N', nil)
 		return
 	}

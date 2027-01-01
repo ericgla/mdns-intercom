@@ -1,4 +1,6 @@
 // Notifications through the browser's push service.
+import {clearNative, native} from '@/lib/native'
+
 export type PushSupport = 'yes' | 'install' | 'no'
 
 export function pushSupport(): PushSupport {
@@ -50,6 +52,7 @@ export async function turnOffPush() {
 }
 
 export async function clearNotifications(kind: 'call' | 'broadcast') {
+  if (native) return clearNative(kind)
   try {
     const registration = await navigator.serviceWorker?.getRegistration()
     for (const shown of await registration?.getNotifications() ?? []) if (shown.tag.startsWith(kind)) shown.close()

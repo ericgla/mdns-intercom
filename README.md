@@ -49,6 +49,16 @@ mDNS Intercom is in Community Apps.
 
 For phones, use a reverse proxy with a trusted certificate: notifications and the installed app need one. Point the proxy at `https://your-server-ip:8443`, turn on WebSocket support, and let it accept the self-signed certificate.
 
+## Android app
+
+The Android app in [`android/`](android/README.md) works without a server. The phone is an intercom device by itself, and calls ring on it while the app is closed or the phone is locked.
+
+1. Build and install it. See [android/README.md](android/README.md).
+2. Enter the channel that your other devices use, or create one, and select **Go online**. Allow the microphone and notifications.
+3. Open the menu and allow the app to run in the background, so that Android does not put it to sleep.
+
+It works on Wi-Fi only. The phone stays online, also after it restarts, until you select its name at the top of the page.
+
 ## Channels
 
 A channel works like one on a CB radio: devices on the same channel can call and broadcast to each other. Browsers on another channel are left out of the device list. Other devices do not advertise their channel, so they always appear, but they refuse calls and broadcasts from another channel. After one refuses a broadcast, the app says so and marks it **different channel** in the list for an hour.

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">"mDNS Intercom"</string>
+    <string name="main_activity_title">"mDNS Intercom"</string>
+</resources>

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "mDNS Intercom",
+  "version": "0.1.0",
+  "identifier": "io.github.ericgla.mdnsintercom",
+  "build": {
+    "frontendDist": "../../web"
+  },
+  "app": {
+    "windows": [{ "title": "mDNS Intercom" }],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:*; base-uri 'none'; form-action 'self'",
+      "capabilities": ["default"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.png"],
+    "android": { "minSdkVersion": 26 }
+  }
+}

@@ -82,7 +82,7 @@ func (b *bridge) incomingAnnouncement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.mu.Lock()
-	reachable := b.client != nil || b.subscription() != nil
+	reachable := b.client != nil || b.reachableAway()
 	b.mu.Unlock()
 	if !reachable {
 		http.Error(w, "Browser unavailable", http.StatusServiceUnavailable)

@@ -27,6 +27,8 @@ type hub struct {
 	config    config
 	advertise func(name string, port int) (stop func(), err error)
 	browse    func(context.Context) []peer
+	app       func(message map[string]any) // tells the phone app, which stays reachable while its page is closed
+	ifaces    []net.Interface              // empty to use all of them
 
 	joining sync.Mutex // held while a browser joins, so two cannot claim the same place
 
@@ -66,7 +68,7 @@ func (h *hub) advertiseMDNS(name string, port int) (func(), error) {
 	hash := sha256.Sum256([]byte(h.config.Name + "@" + h.config.LANIP))
 	server, err := zeroconf.RegisterProxy(name, service, domain, port,
 		fmt.Sprintf("mdns-intercom-%x-%d", hash[:6], port), []string{h.config.LANIP},
-		[]string{"name=" + name, browserRecord}, nil)
+		[]string{"name=" + name, browserRecord}, h.ifaces)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +302,11 @@ func (b *bridge) replaceClient(page string) (bool, error) {
 func (b *bridge) attach(c *browser, name string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	_ = c.send(map[string]any{"type": "ready", "name": name, "push_key": b.hub.vapidPublic, "push": b.subscription() != nil, "files": pageFiles()})
+	files := pageFiles()
+	if b.hub.app != nil {
+		files = nil // the app brings its own page
+	}
+	_ = c.send(map[string]any{"type": "ready", "name": name, "push_key": b.hub.vapidPublic, "push": b.reachableAway(), "files": files})
 	b.client = c
 	b.setPresent(true)
 	b.remember(func(*record) {})
@@ -319,7 +325,7 @@ func (b *bridge) detach(c *browser) {
 	if b.client != c {
 		return // it reconnected already
 	}
-	stays := b.subscription() != nil
+	stays := b.reachableAway()
 	if b.call != nil && (!stays || b.call.phase != "incoming") {
 		b.finishLocked(b.call, "Browser disconnected")
 	}

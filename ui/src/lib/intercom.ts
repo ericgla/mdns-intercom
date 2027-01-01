@@ -4,6 +4,7 @@ import {useSyncExternalStore} from 'react'
 import {
   capture, clearCallAudio, enableAudio, onAudioState, playAnnouncement, playCall, ring, stopAnnouncement, stopRing, type Mic,
 } from '@/lib/audio'
+import {goOffline, goOnline, native, nativeStatus, takeAnswer, talking, type NativeStatus} from '@/lib/native'
 import {clearNotifications, currentPush, showBadge, turnOffPush, turnOnPush} from '@/lib/push'
 
 export type Peer = {name: string; ip: string; port: number; announce_only?: boolean; browser?: boolean; away?: boolean; other_channel?: boolean}
@@ -50,7 +51,7 @@ const offline = {
   savingPush: false,
   pushError: '',
 }
-let state = {...offline, updateReady: false, newest: 0, notice: '', code: load(savedCode), message: '', audioBlocked: false, menuOpen: false}
+let state = {...offline, phone: undefined as NativeStatus | undefined, updateReady: false, newest: 0, notice: '', code: load(savedCode), message: '', audioBlocked: false, menuOpen: false}
 export type State = typeof state
 
 const listeners = new Set<() => void>()
@@ -111,6 +112,7 @@ function browserID() {
 
 // Browsers do not reveal the device's own name, so the default is its type.
 async function deviceType() {
+  if (native) return (await nativeStatus()).device
   const agent = navigator.userAgent
   if (/iPhone|iPod/.test(agent)) return 'iPhone'
   // iPads ask for desktop sites by default and then claim to be Macs, but Macs have no touch screen.
@@ -230,6 +232,7 @@ export function toggleMute() {
 
 function startRinging() {
   clearInterval(ringTimer)
+  if (native && document.hidden) return // the notification rings
   ring()
   ringTimer = setInterval(ring, 2300)
 }
@@ -245,17 +248,26 @@ function callChanged(message: {phase: Phase; id: number; peer: string; detail?: 
     if (state.recording) stopRecording()
     else releaseMic()
     startRinging()
+    if (native) void answerFromNotification()
     if (!audioReady) {
       set({audioBlocked: true})
       void unlockAudio() // rings if the browser allows it, otherwise at the next tap
     }
   }
+  if (native && (message.phase === 'active' || message.phase === 'idle')) void talking(message.phase === 'active')
   if (message.phase === 'idle') {
     releaseMic()
     clearCallAudio()
     set({muted: false})
   }
   if (message.detail) set({notice: message.detail})
+}
+
+// Answer in the phone's notification opens the app, which needs the microphone before it can answer.
+async function answerFromNotification() {
+  if (document.hidden) return
+  void clearNotifications('call')
+  if (await takeAnswer() && state.phase === 'incoming') void answer()
 }
 
 function play(audio: ArrayBuffer) {
@@ -336,8 +348,8 @@ export function connect(code: string) {
   // A code that worked before is worth retrying until it is refused.
   stayConnected ||= code === load(savedCode)
   set({notice: state.reconnecting ? state.notice : '', code, connecting: true})
-  const url = new URL('/socket', location.href)
-  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const url = new URL(state.phone?.url || '/socket', location.href)
+  if (!native) url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const current = new WebSocket(url)
   socket = current
   current.binaryType = 'arraybuffer'
@@ -355,7 +367,7 @@ export function connect(code: string) {
     const message = JSON.parse(data)
     switch (message.type) {
       case 'ready':
-        save(savedCode, code)
+        if (!native) save(savedCode, code)
         stayConnected = true
         retries = 0
         clearTimeout(connectTimer)
@@ -364,13 +376,13 @@ export function connect(code: string) {
           ? message.files.join() : ''
         if (!newVersion) set({updateReady: false})
         set({connected: true, connecting: false, reconnecting: false, notice: '', scanning: true, deviceName: message.name, channel: load(savedChannel), pushOn: Boolean(message.push)})
-        if (message.push) save(pushWanted, 'yes')
+        if (message.push && !native) save(pushWanted, 'yes')
         if (load(pushWanted)) void renewPush()
         if (!document.hidden) void clearNotifications('broadcast')
         void navigator.serviceWorker?.ready.then(worker => worker.active?.postMessage('save'))
         if (!audioReady) set({audioBlocked: true, notice: audioPrompt})
         // Offer the default name for editing once per browser.
-        if (!load(savedName) && !load(nameOffered)) {
+        if (!native && !load(savedName) && !load(nameOffered)) {
           save(nameOffered, 'yes')
           set({menuOpen: true})
         }
@@ -473,6 +485,10 @@ function dropConnection() {
 }
 
 function reconnect() {
+  if (native) {
+    void connectPhone()
+    return
+  }
   if (!socket && stayConnected && load(savedCode)) connect(load(savedCode))
 }
 
@@ -501,8 +517,41 @@ function checkConnection() {
   }, 5000) // a VPN can need a moment to wake up
 }
 
+// The service can move to another port when Android restarts it, so this asks each time.
+async function connectPhone() {
+  const phone = await nativeStatus()
+  set({phone})
+  if (socket || !phone.online) return
+  stayConnected = true
+  if (phone.url) connect(phone.code)
+  else {
+    set({reconnecting: true})
+    clearTimeout(retryTimer)
+    retryTimer = setTimeout(reconnect, 500) // still starting
+  }
+}
+
+// Puts the phone on the network with a channel, until disconnect is called.
+export async function startPhone(channel: string) {
+  save(savedChannel, channel.trim())
+  set({notice: '', reconnecting: true})
+  try {
+    await goOnline()
+    await connectPhone()
+  } catch (error) {
+    set({notice: errorText(error), reconnecting: false})
+  }
+}
+
+export async function refreshPhone() {
+  if (native) set({phone: await nativeStatus()})
+}
+
+export const phoneChannel = () => load(savedChannel)
+
 export function disconnect() {
   stayConnected = false
+  if (native) void goOffline().then(refreshPhone)
   clearTimeout(retryTimer)
   if (socket) dropConnection()
   else set(offline)
@@ -630,9 +679,19 @@ export function start() {
   })
   document.addEventListener('visibilitychange', () => {
     send({action: 'hidden', hidden: document.hidden})
-    if (document.hidden) return
+    if (document.hidden) {
+      if (native) clearInterval(ringTimer)
+      return
+    }
     shownAt = Date.now()
     if (state.connected) void unlockAudio()
+    if (native) {
+      void refreshPhone() // permissions may have changed in the settings
+      if (state.phase === 'incoming') {
+        startRinging()
+        void answerFromNotification()
+      }
+    }
     void clearNotifications('broadcast')
     checkConnection()
   })
@@ -643,7 +702,7 @@ export function start() {
     // The server is heard from every 12 seconds, and all the time during a call.
     if (state.connected && Date.now() - lastHeard > (state.phase === 'active' ? 4000 : 30000)) checkConnection()
   }, 2000)
-  navigator.serviceWorker?.register('/sw.js').catch(() => {}) // lets the page open away from home
+  if (!native) navigator.serviceWorker?.register('/sw.js').catch(() => {}) // lets the page open away from home
   navigator.serviceWorker?.addEventListener('message', event => {
     if (event.data !== 'opened') return
     set({menuOpen: false}) // it would cover what the notification is about
@@ -660,6 +719,10 @@ export function start() {
     const code = takeLinkCode()
     if (code && !socket) connect(code)
   })
+  if (native) {
+    void connectPhone()
+    return
+  }
   const offered = takeLinkCode()
   if (offered) connect(offered)
   else if (state.code) connect(state.code)

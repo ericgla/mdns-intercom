@@ -138,8 +138,15 @@ func mergePeers(listed, found []peer, missed map[string]int) []peer {
 
 var upgrade = websocket.Upgrader{HandshakeTimeout: 5*time.Second}
 
+// appOrigin is where the phone app's page comes from. Only the app accepts it.
+const appOrigin = "http://tauri.localhost"
+
 func (h *hub) connectBrowser(w http.ResponseWriter, r *http.Request) {
-	s, err := upgrade.Upgrade(w, r, nil)
+	up := upgrade
+	if h.app != nil {
+		up.CheckOrigin = func(r *http.Request) bool { return r.Header.Get("Origin") == appOrigin }
+	}
+	s, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
@@ -202,7 +209,12 @@ func (h *hub) connectBrowser(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case <-search.C:
-				b.refresh(c, true)
+				b.mu.Lock()
+				idle := h.app != nil && c.hidden // saves the phone's battery
+				b.mu.Unlock()
+				if !idle {
+					b.refresh(c, true)
+				}
 			case <-ticker.C:
 				// Pages cannot see WebSocket pings, so this tells them the connection works.
 				_ = c.send(map[string]string{"type": "alive"})

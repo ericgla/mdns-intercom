@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A native Android app that works without a server, built with Tauri 2. See [android/README.md](android/README.md).
+
 ## 1.0.2 (2026-12-31)
 
 ### Fixed
