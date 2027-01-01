@@ -114,6 +114,7 @@ func (h *hub) channelLocked(b *bridge) string {
 
 // discover finds the devices a browser can reach, including the other browsers on its
 // channel. Other devices do not advertise a channel, so all of them are included.
+// Without a browser, as after a restart, it finds the browsers on every channel.
 func (h *hub) discover(ctx context.Context, b *bridge) []peer {
 	found := h.browse(ctx)
 	h.mu.Lock()
@@ -124,7 +125,7 @@ func (h *hub) discover(ctx context.Context, b *bridge) []peer {
 	}
 	peers := append([]peer{}, found...)
 	for other := range h.bridges {
-		if other == b || other.name == "" || h.channelLocked(other) != h.channelLocked(b) {
+		if other == b || other.name == "" || (b != nil && h.channelLocked(other) != h.channelLocked(b)) {
 			continue
 		}
 		other := other.peerLocked()

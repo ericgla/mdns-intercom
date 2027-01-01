@@ -114,14 +114,6 @@ The page reconnects by itself after it loses the bridge, for example when a phon
 
 To use the intercom away from home, connect to your home network with a VPN. The phone must be able to resolve and reach the page's address through it. The VPN does not need to carry mDNS, because the bridge does the discovery. Do not expose the bridge to the internet.
 
-## Developing the UI
-
-The interface in `ui/` uses React, Tailwind CSS and [shadcn/ui](https://ui.shadcn.com). `npm run build` writes it to `web/`, which Go embeds in the program. Colors are in `ui/src/index.css`.
-
-## Verification
-
-Build the UI, run `go test -race ./...` and then try one call in each direction and one recorded broadcast in each direction. Repeat on a phone over HTTPS. During a call, verify mute, decline, and hang-up from either side.
-
 ## License
 
 [MIT](LICENSE). The Noise transport in `sealed/` comes from v1.2.2 of the device firmware linked above and keeps its own MIT license, in `sealed/LICENSE`.
