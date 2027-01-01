@@ -99,8 +99,9 @@ func (b *bridge) refresh(c *browser, quiet bool) {
 			return
 		}
 		c.mu.Lock()
-		listed := slices.DeleteFunc(slices.Clone(c.peers), b.hub.left)
+		listed := slices.DeleteFunc(slices.Clone(c.peers), b.hub.ours)
 		peers := mergePeers(listed, found, c.missed)
+		b.markOtherChannel(peers)
 		changed := !slices.Equal(peers, c.peers)
 		c.peers = peers
 		c.mu.Unlock()
@@ -324,6 +325,9 @@ func (b *bridge) rename(c *browser, requested string) {
 func (b *bridge) setChannel(channel string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if channel != b.channel {
+		b.refused = nil // those were on another channel than the old one
+	}
 	b.channel = channel
 	b.hub.mu.Lock()
 	defer b.hub.mu.Unlock()
@@ -351,6 +355,7 @@ func (b *bridge) switchChannel(c *browser, requested string) {
 	_ = c.send(map[string]string{"type": "channel", "saved": channel})
 	b.remember(func(*record) {})
 	b.refresh(c, false) // also checks that the device name is still free
+	b.hub.refreshOthers(b)
 }
 
 func (b *bridge) startCall(c *browser, name string) {

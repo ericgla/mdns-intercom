@@ -41,9 +41,9 @@ func TestSendToOneDevice(t *testing.T) {
 		kitchen, office int32
 	}{
 		{"Kitchen", "Delivered to Kitchen.", true, 1, 0},
-		{"Office", "Could not deliver to Office. Check that it is on the same channel.", false, 1, 1},
+		{"Office", "Not delivered. Office is on a different channel. Check the channel on both, capitals included.", false, 1, 1},
 		{"Garage", "Not sent. Garage is no longer online.", false, 1, 1}, // never falls back to everyone
-		{"", "Delivered to 1 of 2 devices. Unavailable: Office.", true, 2, 2},
+		{"", "Delivered to 1 of 2 devices. On a different channel: Office. Check the channel on each, capitals included.", true, 2, 2},
 	} {
 		_ = s.WriteJSON(map[string]string{"action": "announce", "peer": tc.to, "text": "Hello"})
 		var m map[string]any

@@ -382,13 +382,13 @@ function RoomsCard() {
       </CardHeader>
       <CardContent>
         <p role="status" className="text-muted-foreground empty:hidden">
-          {scanning ? 'Looking for devices…' : peers.length ? '' : 'No devices found. Check that they are on the same network.'}
+          {scanning ? 'Looking for devices…' : peers.length ? '' : 'No devices found. Check that they are on the same network and channel.'}
         </p>
         <ul className="divide-y">
           {peers.map(peer => (
             <li key={peer.name} className="flex min-h-12 items-center justify-between gap-3 py-2">
               <span className="min-w-0 wrap-anywhere text-name">
-                {peer.name} <span className="text-xs whitespace-nowrap text-muted-foreground">({peer.browser ? peer.away ? 'Browser, away' : 'Browser' : 'Device'})</span>
+                {peer.name} <span className="text-xs whitespace-nowrap text-muted-foreground">({peer.browser ? peer.away ? 'Browser, away' : 'Browser' : 'Device'}{peer.other_channel && ', different channel'})</span>
               </span>
               {!peer.announce_only && (
                 <Button disabled={busy} aria-label={'Call ' + peer.name} onClick={() => intercom.startCall(peer.name)}>

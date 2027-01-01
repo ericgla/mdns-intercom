@@ -45,6 +45,7 @@ type peer struct {
 	AnnounceOnly bool   `json:"announce_only,omitempty"`
 	Browser      bool   `json:"browser,omitempty"` // uses this app
 	Away         bool   `json:"away,omitempty"`    // a browser that gets calls as notifications
+	OtherChannel bool   `json:"other_channel,omitempty"` // refused a broadcast in the last hour
 }
 
 func (p peer) address() string {
@@ -90,6 +91,7 @@ type bridge struct {
 	callID     uint32
 	waiting    []broadcast // not yet confirmed by the page, oldest first
 	publishing bool
+	refused    map[string]time.Time // devices on another channel, by name, and when they last said so
 }
 
 func validName(name string) bool {

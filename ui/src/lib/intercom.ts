@@ -6,7 +6,7 @@ import {
 } from '@/lib/audio'
 import {clearNotifications, currentPush, showBadge, turnOffPush, turnOnPush} from '@/lib/push'
 
-export type Peer = {name: string; ip: string; port: number; announce_only?: boolean; browser?: boolean; away?: boolean}
+export type Peer = {name: string; ip: string; port: number; announce_only?: boolean; browser?: boolean; away?: boolean; other_channel?: boolean}
 export type Phase = 'idle' | 'incoming' | 'dialing' | 'ringing' | 'active'
 export type MissedCall = {id: number; from: string; time: string}
 export type Announcement = {id: number; from: string; text: string; received: Date; audio?: ArrayBuffer}

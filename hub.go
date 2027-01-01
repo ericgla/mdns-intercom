@@ -91,10 +91,15 @@ func (h *hub) othersLocked(except *bridge) []peer {
 	var others []peer
 	for b := range h.bridges {
 		if b != except && b.name != "" { // still joining
-			others = append(others, peer{Name: b.name, IP: h.config.LANIP, Port: b.port, Browser: true, Away: !b.present})
+			others = append(others, b.peerLocked())
 		}
 	}
 	return others
+}
+
+// peerLocked is how other browsers see this one.
+func (b *bridge) peerLocked() peer {
+	return peer{Name: b.name, IP: b.config.LANIP, Port: b.port, Browser: true, Away: !b.present}
 }
 
 func (h *hub) takenLocked(b *bridge) []peer {
@@ -102,7 +107,13 @@ func (h *hub) takenLocked(b *bridge) []peer {
 	return append(rooms, h.othersLocked(b)...)
 }
 
-// discover finds the devices a browser can reach, including the other browsers.
+// channelLocked is a browser's channel, or the default.
+func (h *hub) channelLocked(b *bridge) string {
+	return cmp.Or(b.savedChannel, h.config.Channel)
+}
+
+// discover finds the devices a browser can reach, including the other browsers on its
+// channel. Other devices do not advertise a channel, so all of them are included.
 func (h *hub) discover(ctx context.Context, b *bridge) []peer {
 	found := h.browse(ctx)
 	h.mu.Lock()
@@ -112,19 +123,24 @@ func (h *hub) discover(ctx context.Context, b *bridge) []peer {
 		h.rooms = slices.Clone(found)
 	}
 	peers := append([]peer{}, found...)
-	for _, other := range h.othersLocked(b) {
+	for other := range h.bridges {
+		if other == b || other.name == "" || h.channelLocked(other) != h.channelLocked(b) {
+			continue
+		}
+		other := other.peerLocked()
 		peers = slices.DeleteFunc(peers, func(p peer) bool { return strings.EqualFold(p.Name, other.Name) })
 		peers = append(peers, other)
 	}
 	return peers
 }
 
-// left reports whether an address was a browser's and nobody has it now.
-func (h *hub) left(p peer) bool {
+// ours reports whether an address is or was a browser's. Discovery always knows which of
+// those a browser can reach, so one that it leaves out is gone or on another channel.
+func (h *hub) ours(p peer) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	i := p.Port - h.config.LANPort
-	return p.IP == h.config.LANIP && i >= 0 && i < maxBrowsers && !h.ports[i].released.IsZero() && !h.ownLocked(p)
+	return p.IP == h.config.LANIP && i >= 0 && i < maxBrowsers && (!h.ports[i].released.IsZero() || h.ownLocked(p))
 }
 
 // refreshOthers updates the lists of the other browsers after one joined, left or was renamed.

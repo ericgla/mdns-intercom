@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -167,6 +170,41 @@ var announceClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// errOtherChannel means that a device refused a broadcast because its channel differs.
+var errOtherChannel = errors.New("announcement: different channel")
+
+// otherChannelFor is how long a device that refused a broadcast is marked in the device list,
+// the same as on TECHO5's setup page.
+const otherChannelFor = time.Hour
+
+// noteDelivery remembers which devices are on another channel. Devices do not advertise
+// their channel, so a refused broadcast is the only sign of it.
+func (b *bridge) noteDelivery(name, channel string, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if channel != cmp.Or(b.channel, b.config.Channel) {
+		return // switched since it was sent
+	}
+	if err == nil {
+		delete(b.refused, name)
+	} else if errors.Is(err, errOtherChannel) {
+		if b.refused == nil {
+			b.refused = make(map[string]time.Time)
+		}
+		b.refused[name] = time.Now()
+	}
+}
+
+// markOtherChannel marks the devices that refused a broadcast recently.
+func (b *bridge) markOtherChannel(peers []peer) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	maps.DeleteFunc(b.refused, func(_ string, at time.Time) bool { return time.Since(at) >= otherChannelFor })
+	for i := range peers {
+		_, peers[i].OtherChannel = b.refused[peers[i].Name]
+	}
+}
+
 func (b *bridge) sendAnnouncement(ctx context.Context, target peer, channel, phrase string, voice []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -196,6 +234,9 @@ func (b *bridge) sendAnnouncement(ctx context.Context, target peer, channel, phr
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil
+		}
+		if resp.StatusCode == http.StatusForbidden {
+			return errOtherChannel
 		}
 		return fmt.Errorf("announcement: %s", resp.Status)
 	}
@@ -253,23 +294,35 @@ func (b *bridge) publish(c *browser, only, phrase string, voice []byte) {
 				results <- result{target.Name, b.sendAnnouncement(c.ctx, target, channel, phrase, voice)}
 			}(target)
 		}
-		var failed []string
+		var unavailable, otherChannel []string
 		for range targets {
 			result := <-results
-			if result.err != nil {
-				failed = append(failed, result.name)
+			b.noteDelivery(result.name, channel, result.err)
+			if errors.Is(result.err, errOtherChannel) {
+				otherChannel = append(otherChannel, result.name)
+			} else if result.err != nil {
+				unavailable = append(unavailable, result.name)
 			}
 		}
-		detail := fmt.Sprintf("Delivered to %d of %d devices.", len(targets)-len(failed), len(targets))
-		if len(failed) != 0 {
-			detail += " Unavailable: " + strings.Join(failed, ", ") + "."
+		slices.Sort(unavailable)
+		slices.Sort(otherChannel)
+		failed := len(unavailable) + len(otherChannel)
+		detail := fmt.Sprintf("Delivered to %d of %d devices.", len(targets)-failed, len(targets))
+		if len(unavailable) != 0 {
+			detail += " Unavailable: " + strings.Join(unavailable, ", ") + "."
+		}
+		if len(otherChannel) != 0 {
+			detail += " On a different channel: " + strings.Join(otherChannel, ", ") + ". Check the channel on each, capitals included."
 		}
 		if only != "" {
 			detail = "Delivered to " + only + "."
-			if len(failed) != 0 {
-				detail = "Could not deliver to " + only + ". Check that it is on the same channel."
+			if len(otherChannel) != 0 {
+				detail = "Not delivered. " + only + " is on a different channel. Check the channel on both, capitals included."
+			} else if failed != 0 {
+				detail = "Could not deliver to " + only + ". Check that it is on."
 			}
 		}
-		_ = c.send(map[string]any{"type":"broadcast", "text":detail, "delivered":len(failed) < len(targets)})
+		_ = c.send(map[string]any{"type":"broadcast", "text":detail, "delivered":failed < len(targets)})
+		b.refresh(c, true) // shows who is on another channel
 	}()
 }

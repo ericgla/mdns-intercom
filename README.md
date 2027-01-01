@@ -51,7 +51,7 @@ For phones, use a reverse proxy with a trusted certificate: notifications and th
 
 ## Channels
 
-A channel works like one on a CB radio: devices on the same channel can call and broadcast to each other. Devices on another channel still appear in the device list, but calls and broadcasts to them fail.
+A channel works like one on a CB radio: devices on the same channel can call and broadcast to each other. Browsers on another channel are left out of the device list. Other devices do not advertise their channel, so they always appear, but they refuse calls and broadcasts from another channel. After one refuses a broadcast, the app says so and marks it **different channel** in the list for an hour.
 
 Unlike CB, a channel is private. Its name is a shared secret that encrypts calls and signs broadcasts, and it is never sent over the network. Anyone on your network who guesses it can join, so use a long random one.
 
@@ -69,7 +69,7 @@ It must match exactly on every device, including capitals and hyphens. It is sep
 ## Using the intercom
 
 - The first time a browser signs in, it suggests a device name based on the type of device, such as `iPhone` or `Linux PC`. Browsers do not reveal the device's own name. Open the menu at the top right to change it. Devices show the name in their device list, on calls and on broadcasts. The browser remembers it and applies it each time it connects. Devices can take a couple of minutes to list a new name.
-- If another device already uses a name, the bridge adds a number, such as `iPhone 2`. It checks whenever a browser connects, renames itself, switches channels or refreshes the device list. Devices do not advertise their channel, so the check covers every device on the network.
+- If another device already uses a name, the bridge adds a number, such as `iPhone 2`. It checks whenever a browser connects, renames itself, switches channels or refreshes the device list. The check covers every device on the network, whatever its channel.
 - To sign in on a phone, open the menu on a device that is signed in, select **Show QR code** and scan it with the phone's camera, or with **Scan QR code** on the page's sign-in screen. You can also open `https://your-host/#code=ACCESS_CODE`. The code follows a `#`, so browsers do not send it to the server, and the page removes it from the address bar. Other browsers stay connected. Treat them like the access code itself.
 - To install it on a phone, open the site in the browser, then choose **Share** and **Add to Home Screen** on an iPhone, or **Install app** in the Chrome menu on Android. On an iPhone, the installed app does not share the browser's sign-in, so use **Scan QR code** once more inside it.
 - The same menu sets the theme: your system setting, light or dark. Each browser remembers its own choice.

@@ -141,7 +141,7 @@ func TestSeveralBrowsers(t *testing.T) {
 	}
 	desk.lists("phone 2", true)
 	phone.lists("Desk", true)
-	for _, p := range h.discover(context.Background(), nil) {
+	for _, p := range h.discover(context.Background(), &bridge{}) {
 		if p.Browser != (p.Name != "Kitchen") {
 			t.Errorf("wrong device type: %+v", p)
 		}
