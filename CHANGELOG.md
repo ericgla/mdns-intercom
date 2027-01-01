@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2027-01-01)
 
 ### Added
 
-- A native Android app that works without a server, built with Tauri 2. See [android/README.md](android/README.md).
+- A native Android app that works without a server. The phone or tablet is an intercom device by itself, and calls ring while the app is closed or the screen is locked. Download `mdns-intercom.apk` from the [release page](https://github.com/ericgla/mdns-intercom/releases/latest).
 
 ## 1.0.2 (2026-12-31)
 
