@@ -10,6 +10,8 @@ It uses the same call protocol as [TECHO5](https://github.com/HuskerMinion/techo
 
 ## Run it on your home network
 
+On Unraid, install it from Community Apps instead. See [Unraid](#unraid).
+
 1. Pick a host that is always on. The host and all of your devices must be on the same local network, with mDNS (multicast DNS) allowed between them. Guest networks, separate VLANs and Wi-Fi client isolation often block it. Install Go 1.26 or newer and Node.js 22 or newer on the host, or use the included `docker-compose.yml`, which builds everything in Docker.
 2. Copy `config.example.json` to `config.json`. Set `name` to a device name to use when the type of device is unknown, and `lan_ip` to the host's LAN IPv4 address, or leave it empty to detect it at each start. Set `channel` to the house word your devices already share, if they have one. Leave `channel` and `access_code` empty to have random ones created on the first start. See [Channels](#channels). Update the devices to a firmware version that sends signed announcements.
 3. Configure browser HTTPS. For direct HTTPS, point `tls_cert` and `tls_key` at a certificate and key for the host name or address you will open on your phone. The phone must trust that certificate. If neither file exists, the bridge creates a self-signed certificate. Browsers warn about it, and notifications and installing the page need a trusted one. If you already have an HTTPS reverse proxy, clear both TLS fields, set `web_listen` to `127.0.0.1:8443`, and proxy the site and its `/socket` WebSocket to that address with the public `Host` header preserved. Keep the service on your private network. Browser microphone capture requires a secure context. [MDN microphone permission requirements](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
@@ -39,14 +41,9 @@ These environment variables override `config.json` and are not saved in it: `INT
 
 ## Unraid
 
-The template is [`templates/mdns-intercom.xml`](templates/mdns-intercom.xml). To install it before it is in Community Apps, run this in the Unraid terminal:
+mDNS Intercom is in Community Apps.
 
-```sh
-curl -fL -o /boot/config/plugins/dockerMan/templates-user/my-mdns-intercom.xml \
-  https://raw.githubusercontent.com/ericgla/mdns-intercom/main/templates/mdns-intercom.xml
-```
-
-1. On the **Docker** tab, select **Add Container**, then choose **mdns-intercom** under **Template**.
+1. On the **Apps** tab, search for **mdns-intercom** and select **Install**.
 2. Set an access code of at least 16 characters, and your channel if your devices already share one. Select **Apply**.
 3. Open the WebUI at `https://your-server-ip:8443`, accept the certificate warning and enter the access code. If you left it blank, find it with `cat /mnt/user/appdata/mdns-intercom/config.json`.
 
